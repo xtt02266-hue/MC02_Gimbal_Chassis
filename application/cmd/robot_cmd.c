@@ -116,21 +116,24 @@ static void CalcOffsetAngle()
  */
 static void RemoteControlSet()
 {
-    // 控制底盘和云台运行模式: 右侧开关[下]无力, [中]有力(底盘跟随云台), [上]小陀螺
-    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关状态[上],小陀螺模式
+    // 右侧开关: [下]全局无力, [中]底盘跟随有力, [上]小陀螺有力
+    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 小陀螺模式
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+        shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
-    else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关状态[中],有力(底盘跟随云台)
+    else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关[中]: 底盘跟随云台
     {
         chassis_cmd_send.chassis_mode = CHASSIS_FOLLOW_GIMBAL_YAW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+        shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
-    else // 右侧开关状态[下]或无效值,云台和底盘无力
+    else // 右侧开关[下]或无效值: 全局无力
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
+        shoot_cmd_send.shoot_mode = SHOOT_OFF;
     }
 
     // 视觉自瞄接管(调试置vision_aim_en=1且上位机锁定state==2时生效), 否则纯遥控器拨杆控制
@@ -143,37 +146,45 @@ static void RemoteControlSet()
         gimbal_cmd_send.yaw -= 0.002f * (float)rc_data[TEMP].rc.rocker_l_;
         gimbal_cmd_send.pitch += 0.0015f * (float)rc_data[TEMP].rc.rocker_l1;
     }
-    // 云台软件限位
 
     // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反)
     chassis_cmd_send.vx = 10.0f * (float)rc_data[TEMP].rc.rocker_r1;  // 竖直方向 -> 前进为正
     chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_; // 水平方向 -> 左移为正
 
-    // 发射参数
-    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关状态[上],弹舱打开
-        ;                                            // 弹舱舵机控制,待添加servo_motor模块,开启
+    // 发射参数(由左侧开关控制, 仅在非全局无力档生效):
+    // 左[下]: 摩擦轮、拨弹轮均不转; 左[中]: 只转摩擦轮; 左[上]: 摩擦轮+拨弹轮一起转(正式打弹)
+    if (shoot_cmd_send.shoot_mode == SHOOT_ON)
+    {
+        if (switch_is_up(rc_data[TEMP].rc.switch_left)) // 左侧开关[上]: 摩擦轮+拨弹轮一起转
+        {
+            shoot_cmd_send.friction_mode = FRICTION_ON;
+            shoot_cmd_send.load_mode = LOAD_BURSTFIRE;
+        }
+        else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) // 左侧开关[中]: 只转摩擦轮
+        {
+            shoot_cmd_send.friction_mode = FRICTION_ON;
+            shoot_cmd_send.load_mode = LOAD_STOP;
+        }
+        else // 左侧开关[下]或无效值: 摩擦轮、拨弹轮均不转
+        {
+            shoot_cmd_send.friction_mode = FRICTION_OFF;
+            shoot_cmd_send.load_mode = LOAD_STOP;
+        }
+    }
     else
-        ; // 弹舱舵机控制,待添加servo_motor模块,关闭
-
-    // 摩擦轮控制,拨轮向上打为负,向下为正
-    if (rc_data[TEMP].rc.dial < -100) // 向上超过100,打开摩擦轮
-        shoot_cmd_send.friction_mode = FRICTION_ON;
-    else
+    {
         shoot_cmd_send.friction_mode = FRICTION_OFF;
-    // 拨弹控制,遥控器固定为一种拨弹模式,可自行选择
-    if (rc_data[TEMP].rc.dial < -500)
-        shoot_cmd_send.load_mode = LOAD_BURSTFIRE;
-    else
         shoot_cmd_send.load_mode = LOAD_STOP;
-    // 射频控制,固定每秒1发,后续可以根据左侧拨轮的值大小切换射频,
-    shoot_cmd_send.shoot_rate = 8;
+    }
+    // 射频控制 (发/秒), 初次调试先给保守值 4 发/秒
+    shoot_cmd_send.shoot_rate = 4.0f;
 }
 
 /**
  * @brief 输入为键鼠时模式和控制量设置
  *
  */
-static void MouseKeySet()
+static void __attribute__((unused)) MouseKeySet()
 {
     chassis_cmd_send.vx = (rc_data[TEMP].key[KEY_PRESS].w - rc_data[TEMP].key[KEY_PRESS].s) * 6000.0f;
     chassis_cmd_send.vy = (rc_data[TEMP].key[KEY_PRESS].a - rc_data[TEMP].key[KEY_PRESS].d) * 6000.0f;
@@ -280,11 +291,10 @@ static void EmergencyHandler()
         shoot_cmd_send.load_mode = LOAD_STOP;
         LOGERROR("[CMD] emergency stop!");
     }
-    // 遥控器右侧开关为[下](安全无力档),恢复正常运行
+    // 遥控器右侧开关为[下](全局无力档),恢复正常运行标志(保持shoot_mode为SHOOT_OFF)
     if (switch_is_down(rc_data[TEMP].rc.switch_right))
     {
         robot_state = ROBOT_READY;
-        shoot_cmd_send.shoot_mode = SHOOT_ON;
         LOGINFO("[CMD] reinstate, robot ready");
     }
 }
@@ -314,21 +324,9 @@ void RobotCMDTask()
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
     }
-    else if (switch_is_down(rc_data[TEMP].rc.switch_left)) // 遥控器左侧开关状态为[下],遥控器控制
+    else
     {
         RemoteControlSet();
-    }
-    else if (switch_is_up(rc_data[TEMP].rc.switch_left)) // 遥控器左侧开关状态为[上],键盘控制
-    {
-        MouseKeySet();
-    }
-    else // 遥控器左侧开关状态为[中]或无效值,安全无力档
-    {
-        gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
-        chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
-        shoot_cmd_send.shoot_mode = SHOOT_OFF;
-        shoot_cmd_send.friction_mode = FRICTION_OFF;
-        shoot_cmd_send.load_mode = LOAD_STOP;
     }
 
     EmergencyHandler(); // 处理模块离线和遥控器急停等紧急情况

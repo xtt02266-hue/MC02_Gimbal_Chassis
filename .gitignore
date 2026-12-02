@@ -1,3 +1,4 @@
 /build
+/.agents
 *.jdebug.user
 .DS_Store
