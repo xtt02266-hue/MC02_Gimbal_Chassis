@@ -79,16 +79,16 @@ void ShootInit()
                 .Ki = 0.3f,
                 .Kd = 0.01f,
                 .Improve = PID_Integral_Limit,
-                .IntegralLimit = 1000.0f,
-                .MaxOut = 2000.0f,
+                .IntegralLimit = 2000.0f,
+                .MaxOut = 5000.0f,
             },
             .speed_PID = {
                 .Kp = 5.0f,
                 .Ki = 2.0f,
                 .Kd = 0.0f,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                .IntegralLimit = 3000.0f,
-                .MaxOut = 6000.0f,
+                .IntegralLimit = 5000.0f,
+                .MaxOut = 10000.0f,
             },
         },
         .controller_setting_init_config = {
@@ -96,7 +96,7 @@ void ShootInit()
             .speed_feedback_source = MOTOR_FEED,
             .outer_loop_type = SPEED_LOOP,
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
-            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE, // 拨弹方向已取反
+            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL, // 拨弹正向
         },
         .motor_type = M3508,
     };
@@ -215,14 +215,14 @@ void ShootTask()
 
         case LOAD_1_BULLET:
             DJIMotorOuterLoop(loader, ANGLE_LOOP);
-            DJIMotorSetRef(loader, -loader->measure.total_angle + ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER);
+            DJIMotorSetRef(loader, loader->measure.total_angle + ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER);
             hibernate_time = DWT_GetTimeline_ms();
             dead_time = 200;
             break;
 
         case LOAD_3_BULLET:
             DJIMotorOuterLoop(loader, ANGLE_LOOP);
-            DJIMotorSetRef(loader, -loader->measure.total_angle + 3.0f * ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER);
+            DJIMotorSetRef(loader, loader->measure.total_angle + 3.0f * ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER);
             hibernate_time = DWT_GetTimeline_ms();
             dead_time = 450;
             break;
