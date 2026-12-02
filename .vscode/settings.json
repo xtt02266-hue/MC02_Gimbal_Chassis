@@ -1,0 +1,9 @@
+{
+    "cortex-debug.openocdPath": "D:\\MSYS64\\MINGW64\\BIN\\OPENOCD.EXE",
+    "cortex-debug.armToolchainPath": "D:\\software\\xpack-arm-none-eabi-gcc-14.2.1-1.1\\bin",
+    "emberprobe.armToolchainPath": "D:\\software\\xpack-arm-none-eabi-gcc-14.2.1-1.1\\bin",
+    "emberprobe.gdbPath": "D:\\software\\xpack-arm-none-eabi-gcc-14.2.1-1.1\\bin\\arm-none-eabi-gdb.exe",
+    "stm32-for-vscode.openOCDPath": false,
+    "stm32-for-vscode.makePath": false,
+    "emberprobe.sampleFrequencyHz": 200
+}
