@@ -46,6 +46,10 @@ static Shoot_Upload_Data_s shoot_fetch_data; // 从发射获取的反馈信息
 
 static Robot_Status_e robot_state; // 机器人整体工作状态
 static uint8_t vision_aim_en = 0;  // 调试开关: 置1启用遥控器模式下的视觉自瞄接管 (键鼠模式下按右键自动开启)
+volatile uint16_t rc_burst_hold_ms = 0; // 左拨杆打[上]单发控制: 0=纯单发(拨一次打一发); >0(如350)=长按超时转连发
+static uint8_t last_switch_left = RC_SW_UP;
+static uint8_t switch_left_up_armed = 0; // 仅在解锁后出现真实上升沿时置1, 防止解锁瞬间误触发长按连发
+static float switch_left_up_start_ms = 0.0f;
 
 /**
  * @brief 将视觉目标角(Yaw -180~180, Pitch 度)应用到云台目标值(支持Yaw多圈最短路径过零)
@@ -92,7 +96,7 @@ void RobotCMDInit()
 #endif // GIMBAL_BOARD
     gimbal_cmd_send.pitch = 0;
 
-    robot_state = ROBOT_READY; // 启动时机器人进入工作模式,后续加入所有应用初始化完成之后再进入
+    robot_state = ROBOT_STOP; // 上电/复位默认锁存急停无力，必须先打右拨杆[下]确认解锁，防止烧录重启时误启动
 }
 
 /**
@@ -152,29 +156,48 @@ static void RemoteControlSet()
     chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_; // 水平方向 -> 左移为正
 
     // 发射参数(由左侧开关控制, 仅在非全局无力档生效):
-    // 左[下]: 摩擦轮、拨弹轮均不转; 左[中]: 只转摩擦轮; 左[上]: 摩擦轮+拨弹轮一起转(正式打弹)
+    // 左[下]: 摩擦轮、拨弹轮均不转; 左[中]: 只转摩擦轮; 左[中]->[上]: 拨一次打一发(rc_burst_hold_ms>0时长按转连发)
     if (shoot_cmd_send.shoot_mode == SHOOT_ON)
     {
-        if (switch_is_up(rc_data[TEMP].rc.switch_left)) // 左侧开关[上]: 摩擦轮+拨弹轮一起转
+        if (switch_is_up(rc_data[TEMP].rc.switch_left))
         {
             shoot_cmd_send.friction_mode = FRICTION_ON;
-            shoot_cmd_send.load_mode = LOAD_BURSTFIRE;
+            if (!switch_is_up(last_switch_left))
+            {
+                shoot_cmd_send.load_mode = LOAD_1_BULLET;
+                switch_left_up_armed = 1;
+                switch_left_up_start_ms = DWT_GetTimeline_ms();
+            }
+            else if (switch_left_up_armed && rc_burst_hold_ms > 0 &&
+                     (DWT_GetTimeline_ms() - switch_left_up_start_ms) >= (float)rc_burst_hold_ms)
+            {
+                shoot_cmd_send.load_mode = LOAD_BURSTFIRE;
+            }
+            else
+            {
+                shoot_cmd_send.load_mode = LOAD_STOP;
+            }
         }
         else if (switch_is_mid(rc_data[TEMP].rc.switch_left)) // 左侧开关[中]: 只转摩擦轮
         {
             shoot_cmd_send.friction_mode = FRICTION_ON;
             shoot_cmd_send.load_mode = LOAD_STOP;
+            switch_left_up_armed = 0;
         }
         else // 左侧开关[下]或无效值: 摩擦轮、拨弹轮均不转
         {
             shoot_cmd_send.friction_mode = FRICTION_OFF;
             shoot_cmd_send.load_mode = LOAD_STOP;
+            switch_left_up_armed = 0;
         }
+        last_switch_left = rc_data[TEMP].rc.switch_left;
     }
     else
     {
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
+        last_switch_left = RC_SW_UP; // 防止解锁瞬间左拨杆本就在[上]档而误打一发
+        switch_left_up_armed = 0;
     }
     // 射频控制 (发/秒), 初次调试先给保守值 4 发/秒
     shoot_cmd_send.shoot_rate = 4.0f;
@@ -289,10 +312,12 @@ static void EmergencyHandler()
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
+        last_switch_left = RC_SW_UP;
+        switch_left_up_armed = 0;
         LOGERROR("[CMD] emergency stop!");
     }
-    // 遥控器右侧开关为[下](全局无力档),恢复正常运行标志(保持shoot_mode为SHOOT_OFF)
-    if (switch_is_down(rc_data[TEMP].rc.switch_right))
+    // 遥控器在线、右侧开关打到[下](全局无力档)且拨轮未触发急停时，才恢复正常运行标志
+    if (RemoteControlIsOnline() && switch_is_down(rc_data[TEMP].rc.switch_right) && rc_data[TEMP].rc.dial <= 300)
     {
         robot_state = ROBOT_READY;
         LOGINFO("[CMD] reinstate, robot ready");
@@ -315,14 +340,17 @@ void RobotCMDTask()
 
     // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
     CalcOffsetAngle();
-    // 遥控器离线保护: 未连接或关机时强制全部无力
+    // 遥控器离线保护: 未连接或关机时锁存 ROBOT_STOP 并强制全部无力，重连后须先拨右[下]重新解锁
     if (!RemoteControlIsOnline())
     {
+        robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
+        last_switch_left = RC_SW_UP;
+        switch_left_up_armed = 0;
     }
     else
     {
