@@ -20,8 +20,8 @@ static Shoot_Upload_Data_s shoot_feedback_data; // 回传给cmd的发射状态�
 static float hibernate_time = 0, dead_time = 0;
 
 /* 发射可在线调参/观测全局变量 (非 static + volatile, 供 EmberProbe 实时读写) */
-volatile float shoot_fric_target_aps = 24000.0f;    // 摩擦轮目标转子角速度 (deg/s, 30000 = 5000rpm; 老车686rad/s ≈ 39300)
-volatile float shoot_fric_ready_aps = 15000.0f;     // 摩擦轮起速就绪门限 (deg/s, 留足余量防止稳态误差卡死拨弹)
+volatile float shoot_fric_target_aps = 20000.0f;    // 摩擦轮目标转子角速度 (deg/s, 30000 = 5000rpm; 老车686rad/s ≈ 39300)
+volatile float shoot_fric_ready_aps = 12000.0f;     // 摩擦轮起速就绪门限 (deg/s, 留足余量防止稳态误差卡死拨弹)
 volatile float shoot_loader_reverse_aps = -3000.0f; // 卡弹退弹反转速度 (deg/s)
 volatile uint8_t shoot_fric_ready_check_en = 0;     // 0: 调试期旁路摩擦轮转速门限; 确认双轮反馈正常后改回 1
 volatile uint8_t shoot_fric_ready = 0;              // 摩擦轮是否已达标就绪
@@ -87,8 +87,8 @@ void ShootInit()
                 .Ki = 2.0f,
                 .Kd = 0.0f,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                .IntegralLimit = 5000.0f,
-                .MaxOut = 10000.0f,
+                .IntegralLimit = 8000.0f,
+                .MaxOut = 12000.0f,
             },
         },
         .controller_setting_init_config = {
@@ -96,7 +96,7 @@ void ShootInit()
             .speed_feedback_source = MOTOR_FEED,
             .outer_loop_type = SPEED_LOOP,
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
-            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL, // 拨弹正向
+            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE, // 拨弹正向
         },
         .motor_type = M3508,
     };
