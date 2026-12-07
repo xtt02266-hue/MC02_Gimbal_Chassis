@@ -23,6 +23,7 @@ static float hibernate_time = 0, dead_time = 0;
 volatile float shoot_fric_target_aps = 20000.0f;    // 摩擦轮目标转子角速度 (deg/s, 30000 = 5000rpm; 老车686rad/s ≈ 39300)
 volatile float shoot_fric_ready_aps = 12000.0f;     // 摩擦轮起速就绪门限 (deg/s, 留足余量防止稳态误差卡死拨弹)
 volatile float shoot_loader_reverse_aps = -3000.0f; // 卡弹退弹反转速度 (deg/s)
+volatile float shoot_single_dead_time_ms = 220.0f;  // 单发位置环到位保护时间 (ms, 可在线调参)
 volatile uint8_t shoot_fric_ready_check_en = 0;     // 0: 调试期旁路摩擦轮转速门限; 确认双轮反馈正常后改回 1
 volatile uint8_t shoot_fric_ready = 0;              // 摩擦轮是否已达标就绪
 volatile uint8_t shoot_jam_state = 0;               // 1: 正在卡弹反转退弹
@@ -30,6 +31,14 @@ volatile uint8_t shoot_jam_state = 0;               // 1: 正在卡弹反转退�
 static float shoot_fric_ramp_ref = 0.0f; // 摩擦轮软启动斜坡给定 (deg/s)
 static uint16_t jam_block_cnt = 0;       // 堵转计数 (200Hz下 100 = 500ms)
 static uint16_t jam_reverse_cnt = 0;     // 反转退弹计数 (200Hz下 50 = 250ms)
+
+/* 兼容 dji_motor.c 中 motor_reverse_flag 对 ANGLE_LOOP pid_ref 整体取反的特性 */
+static float LoaderAngleTargetRef(float delta_deg)
+{
+    if (loader->motor_settings.motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
+        return -loader->measure.total_angle + delta_deg;
+    return loader->measure.total_angle + delta_deg;
+}
 
 void ShootInit()
 {
@@ -40,7 +49,7 @@ void ShootInit()
         },
         .controller_param_init_config = {
             .speed_PID = {
-                .Kp = 5.0f,
+                .Kp = 8.0f,
                 .Ki = 2.0f,
                 .Kd = 0.0f,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
@@ -128,6 +137,8 @@ void ShootTask()
         shoot_jam_state = 0;
         jam_block_cnt = 0;
         jam_reverse_cnt = 0;
+        hibernate_time = 0.0f;
+        dead_time = 0.0f;
         PubPushMessage(shoot_pub, (void *)&shoot_feedback_data);
         return;
     }
@@ -183,6 +194,8 @@ void ShootTask()
         shoot_jam_state = 0;
         jam_block_cnt = 0;
         jam_reverse_cnt = 0;
+        hibernate_time = 0.0f;
+        dead_time = 0.0f;
     }
     else if (shoot_jam_state)
     {
@@ -215,16 +228,16 @@ void ShootTask()
 
         case LOAD_1_BULLET:
             DJIMotorOuterLoop(loader, ANGLE_LOOP);
-            DJIMotorSetRef(loader, loader->measure.total_angle + ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER);
+            DJIMotorSetRef(loader, LoaderAngleTargetRef(ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER));
             hibernate_time = DWT_GetTimeline_ms();
-            dead_time = 200;
+            dead_time = shoot_single_dead_time_ms;
             break;
 
         case LOAD_3_BULLET:
             DJIMotorOuterLoop(loader, ANGLE_LOOP);
-            DJIMotorSetRef(loader, loader->measure.total_angle + 3.0f * ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER);
+            DJIMotorSetRef(loader, LoaderAngleTargetRef(3.0f * ONE_BULLET_DELTA_ANGLE * REDUCTION_RATIO_LOADER));
             hibernate_time = DWT_GetTimeline_ms();
-            dead_time = 450;
+            dead_time = 450.0f;
             break;
 
         case LOAD_BURSTFIRE:
