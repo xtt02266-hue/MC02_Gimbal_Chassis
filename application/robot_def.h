@@ -21,6 +21,19 @@
 // #define CHASSIS_BOARD //底盘板
 // #define GIMBAL_BOARD  //云台板
 
+/* 登阶调试分支配置开关 */
+#define CLIMB_DEBUG_BRANCH        1 // 1: 启用登阶遥控器调试映射(暂禁发射); 0: 恢复常态映射
+#define CLIMB_DEBUG_ENABLE_GIMBAL 1 // 1: 保留云台任务; 0: 裸底盘台架测试(屏蔽云台,底盘NO_FOLLOW)
+
+/* 登阶双关节电机配置 (DM8009P on hcan3) */
+#define CLIMB_LEG_CAN             hcan3
+#define CLIMB_LEG_L_TX_ID         0x50
+#define CLIMB_LEG_L_RX_ID         0x40
+#define CLIMB_LEG_R_TX_ID         0x51
+#define CLIMB_LEG_R_RX_ID         0x41
+#define CLIMB_LEG_L_REVERSE       MOTOR_DIRECTION_NORMAL
+#define CLIMB_LEG_R_REVERSE       MOTOR_DIRECTION_REVERSE // 左右镜像安装, 实车手推核对同号后按需对调
+
 #define VISION_USE_VCP  // 使用虚拟串口发送视觉数据
 // #define VISION_USE_UART // 使用串口发送视觉数据
 
@@ -88,7 +101,30 @@ typedef enum
     CHASSIS_ROTATE,            // 小陀螺模式
     CHASSIS_NO_FOLLOW,         // 不跟随，允许全向平移
     CHASSIS_FOLLOW_GIMBAL_YAW, // 跟随模式，底盘叠加角度环控制
+    CHASSIS_CLIMB,             // 三连杆登阶模式(双DM8009P + 四轮协同)
 } chassis_mode_e;
+
+// 登阶控制指令 (由 robot_cmd 下发给底盘登阶模块)
+typedef enum
+{
+    CLIMB_CMD_STOW = 0,     // 收纳归位 / 平地保持
+    CLIMB_CMD_PRE_DEFORM,   // 前变形 d->e (前轮内收、后轮外撑; 手动给油门推前轮上台阶 e->f)
+    CLIMB_CMD_JUMP_RETRACT, // 反向快速变形起跳 f->g (前轮外撑、后轮急收)
+    CLIMB_CMD_AUTO_STEP,    // 预留: 双测距自动登阶状态机
+} climb_cmd_e;
+
+// 登阶状态机状态 (底盘回传给 cmd / UI 观测)
+typedef enum
+{
+    CLIMB_STATE_IDLE = 0,     // 停机无力
+    CLIMB_STATE_STOWED,       // 平地收纳保持
+    CLIMB_STATE_ALIGN,        // 对正云台/台阶(预留机械限位互锁)
+    CLIMB_STATE_PRE_DEFORM,   // 正在前变形 d->e
+    CLIMB_STATE_DRIVE_ON,     // 前变形到位, 推进前轮上台阶 e->f
+    CLIMB_STATE_JUMP_RETRACT, // 正在反向快速收回起跳 f->g
+    CLIMB_STATE_SETTLE,       // 落地缓冲稳定 h
+    CLIMB_STATE_FAULT,        // 双腿异常保护(离线/硬件故障/左右不同步)
+} climb_state_e;
 
 // 云台模式设置
 typedef enum
@@ -145,6 +181,7 @@ typedef struct
     float wz;           // 旋转速度
     float offset_angle; // 底盘和归中位置的夹角
     chassis_mode_e chassis_mode;
+    climb_cmd_e climb_cmd; // 登阶模式下的动作指令
     int chassis_speed_buff;
     // UI部分
     //  ...
@@ -192,6 +229,8 @@ typedef struct
     uint8_t rest_heat;           // 剩余枪口热量
     Bullet_Speed_e bullet_speed; // 弹速限制
     Enemy_Color_e enemy_color;   // 0 for blue, 1 for red
+    climb_state_e climb_state;   // 登阶模块当前状态
+    uint8_t leg_deformed;        // 1: 腿部离开收纳位(用于云台/限位互锁)
 
 } Chassis_Upload_Data_s;
 

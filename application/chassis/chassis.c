@@ -12,6 +12,7 @@
  */
 
 #include "chassis.h"
+#include "chassis_climb.h"
 #include "robot_def.h"
 #include "dji_motor.h"
 // #include "super_cap.h"
@@ -101,6 +102,9 @@ void ChassisInit()
     DJIMotorStop(motor_rf);
     DJIMotorStop(motor_lb);
     DJIMotorStop(motor_rb);
+
+    // 初始化登阶双关节电机 (DM8009P on hcan3, 默认停机无力)
+    ChassisClimbInit();
 
     // 暂未接裁判系统与超级电容,先注释掉避免占用串口/CAN2
     // referee_data = UITaskInit(&huart1,&ui_data);
@@ -199,6 +203,7 @@ void ChassisTask()
         DJIMotorStop(motor_rf);
         DJIMotorStop(motor_lb);
         DJIMotorStop(motor_rb);
+        ChassisClimbStop(&chassis_feedback_data);
     }
     else
     { // 正常工作
@@ -226,6 +231,9 @@ void ChassisTask()
     case CHASSIS_ROTATE: // 自旋,同时保持全向机动;先给较低调试转速,稳定后可调高
         chassis_cmd_recv.wz = 2200.0f;
         break;
+    case CHASSIS_CLIMB: // 登阶模式下 wz 由 ChassisClimbUpdate() 统一对正/锁零
+        chassis_cmd_recv.wz = 0;
+        break;
     default:
         break;
     }
@@ -237,6 +245,16 @@ void ChassisTask()
     sin_theta = arm_sin_f32(chassis_cmd_recv.offset_angle * DEGREE_2_RAD);
     chassis_vx = chassis_cmd_recv.vx * cos_theta - chassis_cmd_recv.vy * sin_theta;
     chassis_vy = chassis_cmd_recv.vx * sin_theta + chassis_cmd_recv.vy * cos_theta;
+
+    // 登阶双关节电机控制 (与四轮速度同周期同步协同)
+    if (chassis_cmd_recv.chassis_mode == CHASSIS_CLIMB)
+    {
+        ChassisClimbUpdate(&chassis_cmd_recv, &chassis_vx, &chassis_vy, &chassis_cmd_recv.wz, &chassis_feedback_data);
+    }
+    else if (chassis_cmd_recv.chassis_mode != CHASSIS_ZERO_FORCE)
+    {
+        ChassisClimbHold(&chassis_feedback_data);
+    }
 
     // 根据控制模式进行正运动学解算,计算底盘输出
     MecanumCalculate();

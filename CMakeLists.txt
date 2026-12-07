@@ -136,6 +136,7 @@ set(C_SOURCES
     modules/alarm/buzzer.c
     application/gimbal/gimbal.c
     application/chassis/chassis.c
+    application/chassis/chassis_climb.c
     application/shoot/shoot.c
     application/cmd/robot_cmd.c
     application/robot.c

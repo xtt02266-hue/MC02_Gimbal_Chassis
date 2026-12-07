@@ -116,22 +116,82 @@ static void CalcOffsetAngle()
  */
 static void RemoteControlSet()
 {
+#if CLIMB_DEBUG_BRANCH
+    /* 登阶调试分支遥控器映射:
+     * 右侧开关: [下]全局无力, [中]平地行驶(腿保持收纳), [上]登阶模式
+     * 左侧开关(仅在登阶模式生效): [下]收纳归位, [中]前变形(d->e), [上]反向起跳收回(f->g)
+     * 右摇杆: 前后/左右速度给定(登阶模式中可手动推进上台阶); 发射机构在本分支强制关闭
+     */
+    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 登阶模式
+    {
+        chassis_cmd_send.chassis_mode = CHASSIS_CLIMB;
+        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_GYRO_MODE : GIMBAL_ZERO_FORCE;
+        shoot_cmd_send.shoot_mode = SHOOT_OFF;
+
+        if (switch_is_up(rc_data[TEMP].rc.switch_left))
+            chassis_cmd_send.climb_cmd = CLIMB_CMD_JUMP_RETRACT;
+        else if (switch_is_mid(rc_data[TEMP].rc.switch_left))
+            chassis_cmd_send.climb_cmd = CLIMB_CMD_PRE_DEFORM;
+        else
+            chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
+    }
+    else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关[中]: 平地行驶(腿保持收纳)
+    {
+        chassis_cmd_send.chassis_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? CHASSIS_FOLLOW_GIMBAL_YAW : CHASSIS_NO_FOLLOW;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
+        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_GYRO_MODE : GIMBAL_ZERO_FORCE;
+        shoot_cmd_send.shoot_mode = SHOOT_OFF;
+    }
+    else // 右侧开关[下]或无效值: 全局无力
+    {
+        chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
+        gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
+        shoot_cmd_send.shoot_mode = SHOOT_OFF;
+    }
+
+    // 云台控制 (若屏蔽云台调试则保持无力)
+    if (CLIMB_DEBUG_ENABLE_GIMBAL)
+    {
+        if (vision_aim_en && VisionIsOnline() && vision_recv_data->state == 2)
+        {
+            ApplyVisionGimbalTarget();
+        }
+        else
+        {
+            gimbal_cmd_send.yaw -= 0.002f * (float)rc_data[TEMP].rc.rocker_l_;
+            gimbal_cmd_send.pitch += 0.0015f * (float)rc_data[TEMP].rc.rocker_l1;
+        }
+    }
+
+    // 底盘速度: 右摇杆竖直 -> 前进为正, 水平取反 -> 左移为正
+    chassis_cmd_send.vx = 10.0f * (float)rc_data[TEMP].rc.rocker_r1;
+    chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_;
+
+    // 本分支暂禁发射机构
+    shoot_cmd_send.friction_mode = FRICTION_OFF;
+    shoot_cmd_send.load_mode = LOAD_STOP;
+    shoot_cmd_send.shoot_rate = 0.0f;
+#else
     // 右侧开关: [下]全局无力, [中]底盘跟随有力, [上]小陀螺有力
     if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 小陀螺模式
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
         shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
     else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关[中]: 底盘跟随云台
     {
         chassis_cmd_send.chassis_mode = CHASSIS_FOLLOW_GIMBAL_YAW;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
         shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
     else // 右侧开关[下]或无效值: 全局无力
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
     }
@@ -178,6 +238,7 @@ static void RemoteControlSet()
     }
     // 射频控制 (发/秒), 初次调试先给保守值 4 发/秒
     shoot_cmd_send.shoot_rate = 4.0f;
+#endif
 }
 
 /**
@@ -286,13 +347,14 @@ static void EmergencyHandler()
         robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
         LOGERROR("[CMD] emergency stop!");
     }
-    // 遥控器右侧开关为[下](全局无力档),恢复正常运行标志(保持shoot_mode为SHOOT_OFF)
-    if (switch_is_down(rc_data[TEMP].rc.switch_right))
+    // 遥控器在线、右侧开关打到[下](全局无力档)且拨轮未触发急停时，才允许恢复正常运行标志
+    if (RemoteControlIsOnline() && switch_is_down(rc_data[TEMP].rc.switch_right) && rc_data[TEMP].rc.dial <= 300)
     {
         robot_state = ROBOT_READY;
         LOGINFO("[CMD] reinstate, robot ready");
@@ -314,12 +376,18 @@ void RobotCMDTask()
     SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
 
     // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
+#if CLIMB_DEBUG_BRANCH && !CLIMB_DEBUG_ENABLE_GIMBAL
+    chassis_cmd_send.offset_angle = 0.0f;
+#else
     CalcOffsetAngle();
-    // 遥控器离线保护: 未连接或关机时强制全部无力
+#endif
+    // 遥控器离线保护: 未连接或关机时锁存 ROBOT_STOP 并强制全部无力，重连后须先拨右[下]重新解锁
     if (!RemoteControlIsOnline())
     {
+        robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
