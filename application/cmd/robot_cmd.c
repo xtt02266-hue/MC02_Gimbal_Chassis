@@ -147,13 +147,15 @@ static void RemoteControlSet()
     }
     else
     { // 按照摇杆的输出大小进行角度增量,增益系数需调整
-        gimbal_cmd_send.yaw -= 0.002f * (float)rc_data[TEMP].rc.rocker_l_;
-        gimbal_cmd_send.pitch += 0.0015f * (float)rc_data[TEMP].rc.rocker_l1;
+        gimbal_cmd_send.yaw -= 0.0015f * (float)rc_data[TEMP].rc.rocker_l_;
+        gimbal_cmd_send.pitch += 0.0012f * (float)rc_data[TEMP].rc.rocker_l1;
     }
 
-    // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反)
-    chassis_cmd_send.vx = 10.0f * (float)rc_data[TEMP].rc.rocker_r1;  // 竖直方向 -> 前进为正
-    chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_; // 水平方向 -> 左移为正
+    // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反), 加 ±15 回中死区防静止零漂抖动
+    int16_t rc_vx = (abs(rc_data[TEMP].rc.rocker_r1) < 15) ? 0 : rc_data[TEMP].rc.rocker_r1;
+    int16_t rc_vy = (abs(rc_data[TEMP].rc.rocker_r_) < 15) ? 0 : rc_data[TEMP].rc.rocker_r_;
+    chassis_cmd_send.vx = 25.0f * (float)rc_vx;  // 竖直方向 -> 前进为正
+    chassis_cmd_send.vy = -25.0f * (float)rc_vy; // 水平方向 -> 左移为正
 
     // 发射参数(由左侧开关控制, 仅在非全局无力档生效):
     // 左[下]: 摩擦轮、拨弹轮均不转; 左[中]: 只转摩擦轮; 左[中]->[上]: 拨一次打一发(rc_burst_hold_ms>0时长按转连发)

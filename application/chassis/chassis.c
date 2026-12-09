@@ -56,6 +56,12 @@ static DJIMotorInstance *motor_lf, *motor_rf, *motor_lb, *motor_rb; // left righ
 static float chassis_vx, chassis_vy;     // 将云台系的速度投影到底盘
 static float vt_lf, vt_rf, vt_lb, vt_rb; // 底盘速度解算后的临时输出,待进行限幅
 
+/* 底盘跟随云台 PD 控制器 (不加I防静摩擦/甩头积分饱和, 微分先行+低通滤波+滞回防边界抖动) */
+static PIDInstance chassis_follow_pid;
+static uint8_t chassis_follow_active = 0; // 滞回标志: >2.5°启动跟随, <1.0°停止跟随
+volatile float chassis_follow_kp = 58.0f; // 底盘跟随 P 增益 (EmberProbe 可在线调)
+volatile float chassis_follow_kd = 2.0f;  // 底盘跟随 D 阻尼 (EmberProbe 可在线调, 建议 1.0~8.0)
+
 void ChassisInit()
 {
     // 四个轮子的参数一样,改tx_id和反转标志位即可 (M3508 单速度环, 反馈单位为转子 deg/s)
@@ -63,10 +69,10 @@ void ChassisInit()
         .can_init_config.can_handle = &hcan1,
         .controller_param_init_config = {
             .speed_PID = {
-                .Kp = 4.2f,
-                .Ki = 15.0f,
+                .Kp = 3.5f,
+                .Ki = 7.9f,
                 .Kd = 0.0f,
-                .IntegralLimit = 7000.0f,
+                .IntegralLimit = 5000.0f,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                 .MaxOut = 12000.0f,
             },
@@ -101,6 +107,18 @@ void ChassisInit()
     DJIMotorStop(motor_rf);
     DJIMotorStop(motor_lb);
     DJIMotorStop(motor_rb);
+
+    // 初始化底盘跟随 PD 控制器 (微分先行 + 微分低通滤波; 死区改由滞回+连续减死区处理, 避免边界硬跳变)
+    PID_Init_Config_s follow_pid_cfg = {
+        .Kp = chassis_follow_kp,
+        .Ki = 0.0f,
+        .Kd = chassis_follow_kd,
+        .DeadBand = 0.0f,
+        .Improve = PID_Derivative_On_Measurement | PID_DerivativeFilter,
+        .Derivative_LPF_RC = 0.02f, // ~8Hz 微分低通滤波, 抑制编码器量化毛刺
+        .MaxOut = 6000.0f,
+    };
+    PIDInit(&chassis_follow_pid, &follow_pid_cfg);
 
     // 暂未接裁判系统与超级电容,先注释掉避免占用串口/CAN2
     // referee_data = UITaskInit(&huart1,&ui_data);
@@ -162,6 +180,33 @@ static void LimitChassisOutput()
     // referee_data->PowerHeatData.chassis_power;
     // referee_data->PowerHeatData.chassis_power_buffer;
 
+    // 静止完全停稳静音保护: 四轮目标均为 0 且转速 < 60 deg/s 时直接停机发 0 电流, 消除零速内耗与齿轮异响
+    if (chassis_cmd_recv.chassis_mode != CHASSIS_ZERO_FORCE)
+    {
+        if (vt_lf == 0.0f && vt_rf == 0.0f && vt_lb == 0.0f && vt_rb == 0.0f &&
+            fabsf(motor_lf->measure.speed_aps) < 60.0f &&
+            fabsf(motor_rf->measure.speed_aps) < 60.0f &&
+            fabsf(motor_lb->measure.speed_aps) < 60.0f &&
+            fabsf(motor_rb->measure.speed_aps) < 60.0f)
+        {
+            motor_lf->motor_controller.speed_PID.Iout = 0.0f;
+            motor_rf->motor_controller.speed_PID.Iout = 0.0f;
+            motor_lb->motor_controller.speed_PID.Iout = 0.0f;
+            motor_rb->motor_controller.speed_PID.Iout = 0.0f;
+            DJIMotorStop(motor_lf);
+            DJIMotorStop(motor_rf);
+            DJIMotorStop(motor_lb);
+            DJIMotorStop(motor_rb);
+        }
+        else
+        {
+            DJIMotorEnable(motor_lf);
+            DJIMotorEnable(motor_rf);
+            DJIMotorEnable(motor_lb);
+            DJIMotorEnable(motor_rb);
+        }
+    }
+
     // 完成功率限制后进行电机参考输入设定
     DJIMotorSetRef(motor_lf, vt_lf);
     DJIMotorSetRef(motor_rf, vt_rf);
@@ -214,20 +259,53 @@ void ChassisTask()
     case CHASSIS_NO_FOLLOW: // 底盘不旋转,但维持全向机动,一般用于调整云台姿态
         chassis_cmd_recv.wz = 0;
         break;
-    case CHASSIS_FOLLOW_GIMBAL_YAW: // 跟随云台(offset_angle逆时针为正,底盘逆时针追随wz为正)
-        if (fabsf(chassis_cmd_recv.offset_angle) < 1.5f)
-            chassis_cmd_recv.wz = 0;
+    case CHASSIS_FOLLOW_GIMBAL_YAW: // 跟随云台(滞回: >2.5°启动跟随, <1.0°停止; 减去1.0°连续死区消除边界阶跃)
+    {
+        float abs_off = fabsf(chassis_cmd_recv.offset_angle);
+        if (!chassis_follow_active && abs_off > 2.5f)
+            chassis_follow_active = 1;
+        else if (chassis_follow_active && abs_off < 1.0f)
+            chassis_follow_active = 0;
+
+        float eff_off = 0.0f;
+        if (chassis_cmd_recv.offset_angle > 1.0f)
+            eff_off = chassis_cmd_recv.offset_angle - 1.0f;
+        else if (chassis_cmd_recv.offset_angle < -1.0f)
+            eff_off = chassis_cmd_recv.offset_angle + 1.0f;
+
+        if (!chassis_follow_active)
+        {
+            chassis_cmd_recv.wz = 0.0f;
+            chassis_follow_pid.Last_Measure = -eff_off;
+            chassis_follow_pid.Last_Err = eff_off;
+            chassis_follow_pid.Last_Dout = 0.0f;
+            chassis_follow_pid.Output = 0.0f;
+            DWT_GetDeltaT(&chassis_follow_pid.DWT_CNT);
+        }
         else
         {
-            chassis_cmd_recv.wz = 58.0f * chassis_cmd_recv.offset_angle;
-            LIMIT_MIN_MAX(chassis_cmd_recv.wz, -6000.0f, 6000.0f);
+            chassis_follow_pid.Kp = chassis_follow_kp;
+            chassis_follow_pid.Kd = chassis_follow_kd;
+            chassis_cmd_recv.wz = PIDCalculate(&chassis_follow_pid, -eff_off, 0.0f);
         }
         break;
+    }
     case CHASSIS_ROTATE: // 自旋,同时保持全向机动;先给较低调试转速,稳定后可调高
-        chassis_cmd_recv.wz = 2200.0f;
+        chassis_cmd_recv.wz = 2400.0f;
         break;
     default:
         break;
+    }
+
+    // 非跟随模式下复位滞回与微分历史值, 避免从自旋/无力切回跟随时第一拍产生 D 项突刺
+    if (chassis_cmd_recv.chassis_mode != CHASSIS_FOLLOW_GIMBAL_YAW)
+    {
+        chassis_follow_active = 0;
+        chassis_follow_pid.Last_Measure = -chassis_cmd_recv.offset_angle;
+        chassis_follow_pid.Last_Err = chassis_cmd_recv.offset_angle;
+        chassis_follow_pid.Last_Dout = 0.0f;
+        chassis_follow_pid.Output = 0.0f;
+        DWT_GetDeltaT(&chassis_follow_pid.DWT_CNT);
     }
 
     // 根据云台和底盘的角度offset将控制量映射到底盘坐标系上

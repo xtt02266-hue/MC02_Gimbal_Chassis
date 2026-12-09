@@ -163,16 +163,16 @@ void ShootInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 5.0f,
-                .Ki = 0.3f,
-                .Kd = 0.01f,
+                .Kp = 0.3f,
+                .Ki = 0.00f,
+                .Kd = 0.00f,
                 .Improve = PID_Integral_Limit,
                 .IntegralLimit = 2000.0f,
                 .MaxOut = 5000.0f,
             },
             .speed_PID = {
-                .Kp = 5.0f,
-                .Ki = 2.0f,
+                .Kp = 3.0f,
+                .Ki = 7.0f,
                 .Kd = 0.0f,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                 .IntegralLimit = 8000.0f,

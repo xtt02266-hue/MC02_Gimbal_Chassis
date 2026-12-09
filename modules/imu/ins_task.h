@@ -78,6 +78,11 @@ typedef struct
     float Roll;
 } IMU_Param_t;
 
+/* 1kHz 滤波后的陀螺仪角速度 (专供云台速度环, 不影响 EKF 原始输入相位) */
+extern float ins_gyro_lpf[3];
+extern volatile float ins_gyro_lpf_rc_yaw;   // Yaw(Gyro[Z]) 一阶低通时间常数 RC (s), 0.004 ≈ 40Hz, 0=关滤波
+extern volatile float ins_gyro_lpf_rc_pitch; // Pitch(Gyro[Y]) 一阶低通时间常数 RC (s), 0.004 ≈ 40Hz, 0=关滤波
+
 /**
  * @brief 初始化惯导解算系统
  *

@@ -20,19 +20,36 @@ static Gimbal_Ctrl_Cmd_s gimbal_cmd_recv;         // 来自cmd的控制信息
 
 /* Yaw 一阶速度型扰动观测器 (DOB) 参数与状态, 非 static volatile 供 EmberProbe 实时读写 */
 volatile uint8_t yaw_dob_enable = 1;     // 1: 注入前馈补偿, 0: 仅观测不注入(便于对比效果)
-volatile float yaw_dob_j_kg_m2 = 0.025f; // 名义转动惯量 J (kg·m^2), 保守初值防止过估发散
+volatile float yaw_dob_j_kg_m2 = 0.022f; // 名义转动惯量 J (kg·m^2), 保守初值防止过估发散
 volatile float yaw_dob_b_nms = 0.01f;    // 名义粘性阻尼 B (N·m·s/rad)
 volatile float yaw_dob_wc = 35.0f;       // 观测器低通截止角频率 wc (rad/s, 35 ≈ 5.6Hz)
-volatile float yaw_dob_gain = 0.8f;      // 补偿系数 [0, 1.0]
+volatile float yaw_dob_gain = 0.7f;      // 补偿系数 [0, 1.0]
 volatile float yaw_dob_limit = 4000.0f;  // DOB 前馈电流限幅 (GM6020 电流计数)
 volatile float yaw_dob_p = 0.0f;         // DOB 内部滤波状态
 volatile float yaw_dob_d_hat = 0.0f;     // 实时观测到的总扰动 (电流计数, 正方向同 Gyro[2])
 float yaw_dob_ff = 0.0f;                 // 实际注入的 Yaw 扰动补偿电流前馈 (-gain * d_hat, 供指针绑定)
 static uint32_t yaw_dob_dwt_cnt = 0;     // DOB 采样周期 DWT 计数
 
-volatile float pitch_gravity_k = 700.0f;          // Pitch重力补偿电流前馈系数(可在EmberProbe实时微调或取反)
-volatile float pitch_gravity_angle_offset = 0.0f; // 重心偏置角(度): 0°为K*sin(Roll), 90°等效K*cos(Roll)
-float pitch_gravity_ff = 0.0f;                    // 实时计算的Pitch电流前馈值(GM6020电流计数, 供指针绑定)
+volatile float pitch_gravity_k = 3600.0f;          // Pitch重力补偿电流前馈系数(可在EmberProbe实时微调或取反)
+volatile float pitch_gravity_angle_offset = 87.0f; // 重心偏置角(度): 0°为K*sin(Roll), 90°等效K*cos(Roll)
+float pitch_gravity_ff = 0.0f;                     // 实时计算的Pitch重力补偿电流前馈值(GM6020电流计数)
+
+/* Pitch 一阶速度型扰动观测器 (DOB), 仅观测并抵消重力前馈外的残余扰动/摩擦/后坐力 */
+volatile uint8_t pitch_dob_enable = 1;             // 1: 注入Pitch DOB补偿; 0: 仅观测不注入(便于对比效果)
+volatile float pitch_dob_j_kg_m2 = 0.0125f;         // Pitch名义转动惯量 J (kg·m^2), 保守初值防过估发散
+volatile float pitch_dob_b_nms = 0.008f;           // Pitch名义粘性阻尼 B (N·m·s/rad)
+volatile float pitch_dob_wc = 28.0f;               // 观测器低通截止角频率 wc (rad/s, 25 ≈ 4.0Hz)
+volatile float pitch_dob_gain = 0.8f;              // 补偿系数 [0, 0.9] (严格 <1 保证稳定)
+volatile float pitch_dob_limit = 4000.0f;          // Pitch DOB前馈电流限幅 (GM6020电流计数)
+volatile float pitch_dob_p = 0.0f;                 // DOB内部滤波状态
+volatile float pitch_dob_d_hat = 0.0f;             // 实时观测到的残余扰动 (扣除重力前馈后的未知扰动)
+volatile float pitch_dob_ff = 0.0f;                // 实际注入的Pitch DOB前馈 (-gain * d_hat)
+static uint32_t pitch_dob_dwt_cnt = 0;             // Pitch DOB采样周期DWT计数
+
+float pitch_total_ff = 0.0f;                       // Pitch总电流前馈 = pitch_gravity_ff + pitch_dob_ff (供指针绑定)
+volatile float pitch_pid_out = 0.0f;               // 扣除总前馈后的Pitch速度环PID总输出电流
+volatile float pitch_pid_iout = 0.0f;              // 扣除总前馈后的Pitch速度环积分电流(稳态看补偿最直观)
+volatile float pitch_real_curr = 0.0f;             // Pitch电机实际反馈电流(GM6020原始计数)
 
 static BMI088Instance *bmi088; // 云台IMU
 void GimbalInit()
@@ -46,7 +63,7 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 0.2f,
+                .Kp = 0.21f,
                 .Ki = 0.0f,
                 .Kd = 0.007f,
                 .DeadBand = 0.0f,
@@ -64,8 +81,8 @@ void GimbalInit()
                 .MaxOut = 16000.0f, // GM6020 0x1FE 电流控制上限 [-16384, 16384]
             },
             .other_angle_feedback_ptr = &gimba_IMU_data->YawTotalAngle,
-            // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
-            .other_speed_feedback_ptr = &gimba_IMU_data->Gyro[2],
+            // 使用 1kHz 一阶低通滤波后的 Gyro[Z], 抑制高频噪声经高 Kp 放大导致的云台微颤
+            .other_speed_feedback_ptr = &ins_gyro_lpf[Z],
             .current_feedforward_ptr = &yaw_dob_ff,
         },
         .controller_setting_init_config = {
@@ -86,26 +103,26 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 0.2, // 10
+                .Kp = 0.33, // 10
                 .Ki = 0,
-                .Kd = 0.005,
+                .Kd = 0.006,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                 .IntegralLimit = 2,
                 .MaxOut = 8,
             },
             .speed_PID = {
-                .Kp = 3600,  // 50
-                .Ki = 7999, // 350
+                .Kp = 3666,  // 50
+                .Ki = 2000, // 350
                 .Kd = 0,   // 0
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
                 .Output_LPF_RC = 0.002f,
-                .IntegralLimit = 6000,
+                .IntegralLimit = 2200,
                 .MaxOut = 16000, // GM6020 0x1FE 电流控制上限 [-16384, 16384]
             },
             .other_angle_feedback_ptr = &gimba_IMU_data->Roll,
-            // 实际安装朝向下陀螺仪Roll对应云台Pitch，角速度对应Gyro[1]
-            .other_speed_feedback_ptr = &gimba_IMU_data->Gyro[1],
-            .current_feedforward_ptr = &pitch_gravity_ff,
+            // 实际安装朝向下陀螺仪Roll对应云台Pitch，使用 1kHz 低通滤波后的 Gyro[Y]
+            .other_speed_feedback_ptr = &ins_gyro_lpf[Y],
+            .current_feedforward_ptr = &pitch_total_ff,
         },
         .controller_setting_init_config = {
             .angle_feedback_source = OTHER_FEED,
@@ -127,6 +144,7 @@ void GimbalInit()
     gimbal_pub = PubRegister("gimbal_feed", sizeof(Gimbal_Upload_Data_s));
     gimbal_sub = SubRegister("gimbal_cmd", sizeof(Gimbal_Ctrl_Cmd_s));
     DWT_GetDeltaT(&yaw_dob_dwt_cnt);
+    DWT_GetDeltaT(&pitch_dob_dwt_cnt);
 }
 
 /* 机器人云台控制核心任务,后续考虑只保留IMU控制,不再需要电机的反馈 */
@@ -187,7 +205,7 @@ void GimbalTask()
     LIMIT_MIN_MAX(dob_dt, 0.0005f, 0.02f);
     float j_cnt = yaw_dob_j_kg_m2 * GM6020_NM_TO_CURRENT_CNT;
     float b_cnt = yaw_dob_b_nms * GM6020_NM_TO_CURRENT_CNT;
-    float omega = gimba_IMU_data->Gyro[2];
+    float omega = ins_gyro_lpf[Z];
 
     if (gimbal_cmd_recv.gimbal_mode == GIMBAL_ZERO_FORCE)
     {
@@ -215,15 +233,54 @@ void GimbalTask()
         }
     }
 
-    // Pitch 重力补偿电流前馈(叠加在速度环电流输出之后、feedback_reverse_flag 之前)
+    // Pitch 重力补偿电流前馈 + 一阶速度型 DOB (叠加在速度环电流输出之后、feedback_reverse_flag 之前)
+    float p_dob_dt = DWT_GetDeltaT(&pitch_dob_dwt_cnt);
+    LIMIT_MIN_MAX(p_dob_dt, 0.0005f, 0.02f);
+    float p_j_cnt = pitch_dob_j_kg_m2 * GM6020_NM_TO_CURRENT_CNT;
+    float p_b_cnt = pitch_dob_b_nms * GM6020_NM_TO_CURRENT_CNT;
+    float p_omega = ins_gyro_lpf[Y];
+
     if (gimbal_cmd_recv.gimbal_mode == GIMBAL_ZERO_FORCE)
     {
         pitch_gravity_ff = 0.0f;
+        pitch_dob_p = p_j_cnt * pitch_dob_wc * p_omega;
+        pitch_dob_d_hat = 0.0f;
+        pitch_dob_ff = 0.0f;
+        pitch_total_ff = 0.0f;
     }
     else
     {
         pitch_gravity_ff = pitch_gravity_k * arm_sin_f32((gimba_IMU_data->Roll + pitch_gravity_angle_offset) * DEGREE_2_RAD);
+
+        // u_eff 不含 pitch_gravity_ff, 故 d_hat 仅估计重力前馈未抵消的残余扰动, 避免双重叠加
+        float p_u_eff = pitch_motor->motor_controller.speed_PID.Output + pitch_dob_ff;
+        LIMIT_MIN_MAX(p_u_eff, -16384.0f, 16384.0f);
+        float p_alpha = (pitch_dob_wc * p_dob_dt) / (1.0f + pitch_dob_wc * p_dob_dt);
+        pitch_dob_p += p_alpha * (p_u_eff + (p_j_cnt * pitch_dob_wc - p_b_cnt) * p_omega - pitch_dob_p);
+        pitch_dob_d_hat = p_j_cnt * pitch_dob_wc * p_omega - pitch_dob_p;
+
+        if (pitch_dob_enable)
+        {
+            float gain = pitch_dob_gain;
+            LIMIT_MIN_MAX(gain, 0.0f, 0.9f); // 严格小于 1 保证代数环稳定
+            float p_ff = -gain * pitch_dob_d_hat;
+            LIMIT_MIN_MAX(p_ff, -pitch_dob_limit, pitch_dob_limit);
+            pitch_dob_ff = p_ff;
+        }
+        else
+        {
+            pitch_dob_ff = 0.0f;
+        }
+
+        float total_ff = pitch_gravity_ff + pitch_dob_ff;
+        LIMIT_MIN_MAX(total_ff, -12000.0f, 12000.0f);
+        pitch_total_ff = total_ff;
     }
+
+    // 刷新 Pitch 电流观测量 (供 EmberProbe 标定重力补偿前馈)
+    pitch_pid_out = pitch_motor->motor_controller.speed_PID.Output;
+    pitch_pid_iout = pitch_motor->motor_controller.speed_PID.Iout;
+    pitch_real_curr = (float)pitch_motor->measure.real_current;
 
     // 设置反馈数据,主要是imu和yaw/pitch的ecd
     gimbal_feedback_data.gimbal_imu_data = *gimba_IMU_data;
