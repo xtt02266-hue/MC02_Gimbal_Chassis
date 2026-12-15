@@ -12,6 +12,7 @@
 // bsp
 #include "bsp_dwt.h"
 #include "bsp_log.h"
+#include <math.h>
 
 // 私有宏,自动将编码器转换成角度值
 #define YAW_ALIGN_ANGLE (YAW_CHASSIS_ALIGN_ECD * ECD_ANGLE_COEF_DJI) // 对齐时的角度,0-360
@@ -44,26 +45,39 @@ static Subscriber_t *shoot_feed_sub;         // 发射反馈信息订阅者
 static Shoot_Ctrl_Cmd_s shoot_cmd_send;      // 传递给发射的控制信息
 static Shoot_Upload_Data_s shoot_fetch_data; // 从发射获取的反馈信息
 
-static Robot_Status_e robot_state; // 机器人整体工作状态
-static uint8_t vision_aim_en = 0;  // 调试开关: 置1启用遥控器模式下的视觉自瞄接管 (键鼠模式下按右键自动开启)
-volatile uint16_t rc_burst_hold_ms = 0; // 左拨杆打[上]单发控制: 0=纯单发(拨一次打一发); >0(如350)=长按超时转连发
+static Robot_Status_e robot_state;        // 机器人整体工作状态
+static uint8_t vision_gimbal_active = 0;  // 上一拍是否处于视觉自瞄云台接管状态(用于失锁平滑回退)
+volatile uint16_t rc_burst_hold_ms = 0;   // 左拨杆打[上]单发控制: 0=纯单发(拨一次打一发); >0(如350)=长按超时转连发
 static uint8_t last_switch_left = RC_SW_UP;
-static uint8_t switch_left_up_armed = 0; // 仅在解锁后出现真实上升沿时置1, 防止解锁瞬间误触发长按连发
+static uint8_t switch_left_up_armed = 0;  // 仅在解锁后出现真实上升沿时置1, 防止解锁瞬间误触发长按连发
 static float switch_left_up_start_ms = 0.0f;
 
 /**
  * @brief 将视觉目标角(Yaw -180~180, Pitch 度)应用到云台目标值(支持Yaw多圈最短路径过零)
+ * @return uint8_t 1:成功接管 0:未锁定或数据异常
  */
-static void ApplyVisionGimbalTarget(void)
+static uint8_t ApplyVisionGimbalTarget(void)
 {
-    float yaw_err = vision_recv_data->yaw - gimbal_fetch_data.gimbal_imu_data.Yaw;
-    while (yaw_err > 180.0f)
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint8_t state = vision_recv_data->state;
+    float target_yaw = vision_recv_data->yaw;
+    float target_pitch = vision_recv_data->pitch;
+    if (!primask)
+        __enable_irq();
+
+    if (state != 2 || !isfinite(target_yaw) || !isfinite(target_pitch))
+        return 0;
+
+    float yaw_err = fmodf(target_yaw - gimbal_fetch_data.gimbal_imu_data.Yaw, 360.0f);
+    if (yaw_err > 180.0f)
         yaw_err -= 360.0f;
-    while (yaw_err < -180.0f)
+    else if (yaw_err < -180.0f)
         yaw_err += 360.0f;
 
     gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle + yaw_err;
-    gimbal_cmd_send.pitch = vision_recv_data->pitch; // 与INS.Roll同向(抬头为正), 后续仍会走6400~7900限位
+    gimbal_cmd_send.pitch = target_pitch; // 与INS.Roll同向(抬头为正), 后续仍会走6400~7900限位
+    return 1;
 }
 
 BMI088Instance *bmi088_test; // 云台IMU
@@ -120,10 +134,10 @@ static void CalcOffsetAngle()
  */
 static void RemoteControlSet()
 {
-    // 右侧开关: [下]全局无力, [中]底盘跟随有力, [上]小陀螺有力
-    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 小陀螺模式
+    // 右侧开关: [下]全局无力, [中]底盘跟随有力, [上]视觉自瞄接管(调试安全模式: 底盘不旋转)
+    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 视觉自瞄调试模式(底盘不跟随不小陀螺, 避免调试自瞄时底盘突然旋转)
     {
-        chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+        chassis_cmd_send.chassis_mode = CHASSIS_NO_FOLLOW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
         shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
@@ -140,16 +154,25 @@ static void RemoteControlSet()
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
     }
 
-    // 视觉自瞄接管(调试置vision_aim_en=1且上位机锁定state==2时生效), 否则纯遥控器拨杆控制
-    if (vision_aim_en && VisionIsOnline() && vision_recv_data->state == 2)
+    // 右侧拨杆[上]开启视觉云台接管(仅在视觉在线且锁定state==2时生效; 调试阶段暂不接入enable_shoot开火权)
+    uint8_t vision_takeover_now = 0;
+    if (switch_is_up(rc_data[TEMP].rc.switch_right) && VisionIsOnline() && vision_recv_data->state == 2)
     {
-        ApplyVisionGimbalTarget();
+        vision_takeover_now = ApplyVisionGimbalTarget();
     }
-    else
-    { // 按照摇杆的输出大小进行角度增量,增益系数需调整
+    if (!vision_takeover_now)
+    {
+        // 目标丢失/视觉离线/退出自瞄档瞬间, 同步当前IMU姿态角再叠加摇杆增量, 防止云台跳变
+        if (vision_gimbal_active)
+        {
+            gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
+            gimbal_cmd_send.pitch = gimbal_fetch_data.gimbal_imu_data.Roll;
+        }
+        // 按照摇杆的输出大小进行角度增量,增益系数需调整
         gimbal_cmd_send.yaw -= 0.0015f * (float)rc_data[TEMP].rc.rocker_l_;
         gimbal_cmd_send.pitch += 0.0012f * (float)rc_data[TEMP].rc.rocker_l1;
     }
+    vision_gimbal_active = vision_takeover_now;
 
     // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反), 加 ±15 回中死区防静止零漂抖动
     int16_t rc_vx = (abs(rc_data[TEMP].rc.rocker_r1) < 15) ? 0 : rc_data[TEMP].rc.rocker_r1;
@@ -364,6 +387,7 @@ void RobotCMDTask()
     // 无力模式下同步当前IMU姿态角,避免使能瞬间云台猛甩
     if (gimbal_cmd_send.gimbal_mode == GIMBAL_ZERO_FORCE)
     {
+        vision_gimbal_active = 0;
         gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
         gimbal_cmd_send.pitch = gimbal_fetch_data.gimbal_imu_data.Roll;
     }
@@ -374,6 +398,7 @@ void RobotCMDTask()
         float pitch_min = gimbal_fetch_data.gimbal_imu_data.Roll - (PITCH_MAX_ECD - (float)gimbal_fetch_data.pitch_motor_ecd) * ECD_ANGLE_COEF_DJI;
         LIMIT_MIN_MAX(gimbal_cmd_send.pitch, pitch_min, pitch_max);
     }
+    gimbal_cmd_send.vision_aim_active = vision_gimbal_active;
 
     // 设置视觉发送数据,还需增加加速度和角速度数据
     // VisionSetFlag(chassis_fetch_data.enemy_color,,chassis_fetch_data.bullet_speed)
