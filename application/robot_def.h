@@ -159,6 +159,7 @@ typedef struct
     float chassis_rotate_wz;
 
     gimbal_mode_e gimbal_mode;
+    uint8_t vision_aim_active; // 1: 视觉自瞄接管中(切换更高响应的Yaw外环参数), 0: 手动模式
 } Gimbal_Ctrl_Cmd_s;
 
 // cmd发布的发射控制数据,由shoot订阅

@@ -14,7 +14,8 @@
 #include "daemon.h"
 #include "bsp_log.h"
 #include "robot_def.h"
-#include "string.h"
+#include <math.h>
+#include <string.h>
 
 #ifdef VISION_USE_UART
 static USARTInstance *vision_usart_instance;
@@ -146,7 +147,13 @@ static void ParseHeroRxFrame(const uint8_t *frame)
     if (!Verify_CRC16_Check_Sum((uint8_t *)frame, VISION_RECV_SIZE - 1))
         return;
 
-    memcpy(&hero_rx_packet, frame, sizeof(Hero_Vision_Rx_Packet_s));
+    Hero_Vision_Rx_Packet_s rx_pkt;
+    memcpy(&rx_pkt, frame, sizeof(Hero_Vision_Rx_Packet_s));
+    // 拦截 NaN / Inf 异常浮点, 防止非法目标角注入云台 PID 导致飞车
+    if (!isfinite(rx_pkt.pitch) || !isfinite(rx_pkt.yaw))
+        return;
+
+    hero_rx_packet = rx_pkt;
     DaemonReload(vision_daemon_instance);
 
     recv_data.pitch = hero_rx_packet.pitch;
@@ -238,10 +245,14 @@ Vision_Recv_s *VisionInit(UART_HandleTypeDef *_handle)
 
 void VisionSend()
 {
+    // 先检查USB CDC配置及TxState, 避免上帧未发完时覆写hero_tx_packet导致并发撕裂
+    if (!USBIsTxReady())
+        return;
+
     hero_tx_packet.header = VISION_FRAME_HEADER;
     hero_tx_packet.pitch = send_data.pitch; // 度, 抬头为正 (+INS.Roll)
     hero_tx_packet.yaw = send_data.yaw;     // 度, 左转为正 (+INS.Yaw)
-    hero_tx_packet.roll = send_data.roll;   // 度 (+INS.Pitch)
+    hero_tx_packet.roll = send_data.roll;   // 度, 右倾为正 (-INS.Pitch)
     hero_tx_packet.shoot_speed = (send_data.bullet_speed > 0) ? (float)send_data.bullet_speed : 15.5f;
     // auto_aim_rps26约定: current_color 0=识别蓝方, 1=识别红方
     hero_tx_packet.current_color = (send_data.enemy_color == COLOR_BLUE) ? 0u : 1u;

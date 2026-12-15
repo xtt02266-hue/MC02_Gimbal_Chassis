@@ -34,6 +34,15 @@ volatile float pitch_gravity_k = 700.0f;          // Pitch重力补偿电流前�
 volatile float pitch_gravity_angle_offset = 0.0f; // 重心偏置角(度): 0°为K*sin(Roll), 90°等效K*cos(Roll)
 float pitch_gravity_ff = 0.0f;                    // 实时计算的Pitch电流前馈值(GM6020电流计数, 供指针绑定)
 
+/* Yaw 角度环(外环)在线调参参数, 非 static volatile 供 EmberProbe 实时读写 (输出为期望角速度 rad/s) */
+volatile float yaw_manual_angle_kp = 0.20f;      // 手动模式 Yaw 外环 Kp (rad/s per deg)
+volatile float yaw_manual_angle_kd = 0.007f;     // 手动模式 Yaw 外环 Kd
+volatile float yaw_manual_angle_maxout = 10.0f;  // 手动模式 Yaw 最大角速度限幅 (rad/s)
+
+volatile float yaw_vision_angle_kp = 0.32f;      // 自瞄模式 Yaw 外环 Kp (提升约60%加快跟瞄响应)
+volatile float yaw_vision_angle_kd = 0.010f;     // 自瞄模式 Yaw 外环 Kd (匹配Kp提升抑制超调)
+volatile float yaw_vision_angle_maxout = 14.0f;  // 自瞄模式 Yaw 最大角速度限幅 (rad/s, 约800 deg/s)
+
 static BMI088Instance *bmi088; // 云台IMU
 void GimbalInit()
 {   
@@ -135,6 +144,17 @@ void GimbalTask()
     // 获取云台控制数据
     // 后续增加未收到数据的处理
     SubGetMessage(gimbal_sub, &gimbal_cmd_recv);
+
+    // 根据手动/自瞄状态动态切换 Yaw 外环参数 (支持 EmberProbe 在线调参, 并加安全限幅)
+    float yaw_kp = gimbal_cmd_recv.vision_aim_active ? yaw_vision_angle_kp : yaw_manual_angle_kp;
+    float yaw_kd = gimbal_cmd_recv.vision_aim_active ? yaw_vision_angle_kd : yaw_manual_angle_kd;
+    float yaw_maxout = gimbal_cmd_recv.vision_aim_active ? yaw_vision_angle_maxout : yaw_manual_angle_maxout;
+    LIMIT_MIN_MAX(yaw_kp, 0.05f, 1.0f);
+    LIMIT_MIN_MAX(yaw_kd, 0.0f, 0.05f);
+    LIMIT_MIN_MAX(yaw_maxout, 2.0f, 20.0f);
+    yaw_motor->motor_controller.angle_PID.Kp = yaw_kp;
+    yaw_motor->motor_controller.angle_PID.Kd = yaw_kd;
+    yaw_motor->motor_controller.angle_PID.MaxOut = yaw_maxout;
 
     // 根据pitch电机编码器[PITCH_MIN_ECD, PITCH_MAX_ECD]动态限制IMU目标角
     // IMU Roll与pitch_motor->measure.ecd极性相反: ecd减小->Roll增大, ecd增大->Roll减小

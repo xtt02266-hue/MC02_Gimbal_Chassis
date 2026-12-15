@@ -168,8 +168,8 @@ void INS_Task(void)
         INS.Roll = QEKF_INS.Roll;
         INS.YawTotalAngle = QEKF_INS.YawTotalAngle;
 
-        // 实际安装朝向下: INS.Roll为云台Pitch(抬头为正), INS.Pitch为云台Roll
-        VisionSetAltitude(INS.Yaw, INS.Roll, INS.Pitch);
+        // 实际安装朝向下: INS.Yaw为云台Yaw(左转为正), INS.Roll为云台Pitch(抬头为正), -INS.Pitch为云台Roll(右倾为正, RViz实车验证需取反)
+        VisionSetAltitude(INS.Yaw, INS.Roll, -INS.Pitch);
     }
 
     // temperature control
