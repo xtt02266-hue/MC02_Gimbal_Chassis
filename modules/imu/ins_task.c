@@ -25,6 +25,10 @@ static INS_t INS;
 static IMU_Param_t IMU_Param;
 static PIDInstance TempCtrl = {0};
 
+float ins_gyro_lpf[3] = {0.0f, 0.0f, 0.0f};
+volatile float ins_gyro_lpf_rc_yaw = 0.004f;   // Yaw 角速度滤波 RC (s), ~40Hz 截止
+volatile float ins_gyro_lpf_rc_pitch = 0.004f; // Pitch 角速度滤波 RC (s), ~40Hz 截止
+
 const float xb[3] = {1, 0, 0};
 const float yb[3] = {0, 1, 0};
 const float zb[3] = {0, 0, 1};
@@ -112,6 +116,9 @@ attitude_t *INS_Init(void)
 
     // noise of accel is relatively big and of high freq,thus lpf is used
     INS.AccelLPF = 0.0085;
+    ins_gyro_lpf[X] = 0.0f;
+    ins_gyro_lpf[Y] = 0.0f;
+    ins_gyro_lpf[Z] = 0.0f;
     DWT_GetDeltaT(&INS_DWT_Count);
     return (attitude_t *)&INS.Gyro; // @todo: 这里偷懒了,不要这样做! 修改INT_t结构体可能会导致异常,待修复.
 }
@@ -146,6 +153,19 @@ void INS_Task(void)
 
         // 核心函数,EKF更新四元数
         IMU_QuaternionEKF_Update(INS.Gyro[X], INS.Gyro[Y], INS.Gyro[Z], INS.Accel[X], INS.Accel[Y], INS.Accel[Z], dt);
+
+        // 1kHz 云台速度环专用陀螺仪一阶低通滤波 (位于 EKF 之后, 不引入姿态解算滞后)
+        float lpf_dt = dt;
+        if (lpf_dt < 0.0002f)
+            lpf_dt = 0.0002f;
+        else if (lpf_dt > 0.02f)
+            lpf_dt = 0.02f;
+
+        float rc_pitch = (ins_gyro_lpf_rc_pitch > 0.0f) ? ins_gyro_lpf_rc_pitch : 0.0f;
+        float rc_yaw = (ins_gyro_lpf_rc_yaw > 0.0f) ? ins_gyro_lpf_rc_yaw : 0.0f;
+        ins_gyro_lpf[X] = INS.Gyro[X];
+        ins_gyro_lpf[Y] += (lpf_dt / (rc_pitch + lpf_dt)) * (INS.Gyro[Y] - ins_gyro_lpf[Y]);
+        ins_gyro_lpf[Z] += (lpf_dt / (rc_yaw + lpf_dt)) * (INS.Gyro[Z] - ins_gyro_lpf[Z]);
 
         memcpy(INS.q, QEKF_INS.q, sizeof(QEKF_INS.q));
 

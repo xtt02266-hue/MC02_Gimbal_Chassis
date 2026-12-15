@@ -29,14 +29,14 @@
 #define YAW_CHASSIS_ALIGN_ECD 7710  // 云台和底盘对齐指向相同方向时的电机编码器值(实测正前约7710,往左减小)
 #define YAW_ECD_GREATER_THAN_4096 1 // ALIGN_ECD值是否大于4096,是为1,否为0;用于计算云台偏转角度
 #define PITCH_HORIZON_ECD 3412      // 云台处于水平位置时编码器值,若对云台有机械改动需要修改
-#define PITCH_MIN_ECD 6400          // Pitch电机编码器下限
-#define PITCH_MAX_ECD 7900          // Pitch电机编码器上限
+#define PITCH_MIN_ECD 6000          // Pitch电机编码器下限
+#define PITCH_MAX_ECD 8100          // Pitch电机编码器上限
 #define PITCH_MAX_ANGLE 0           // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 #define PITCH_MIN_ANGLE 0           // 云台竖直方向最小角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
 // 发射参数
-#define ONE_BULLET_DELTA_ANGLE 45.0f // 发射一发弹丸拨盘输出轴转动的角度(度): 8孔=45°, 6孔=60°
+#define ONE_BULLET_DELTA_ANGLE 60.0f // 发射一发弹丸拨盘输出轴转动的角度(度): 8孔=45°, 6孔=60°
 #define REDUCTION_RATIO_LOADER 19.0f // 拨盘电机的减速比(M3508为19.0f, M2006为36.0f)
-#define NUM_PER_CIRCLE 8             // 拨盘一圈的装载量
+#define NUM_PER_CIRCLE 6             // 拨盘一圈的装载量(6孔)
 // 机器人底盘修改的参数,单位为mm(毫米)
 #define WHEEL_BASE 350              // 纵向轴距(前进后退方向)
 #define TRACK_WIDTH 300             // 横向轮距(左右平移方向)

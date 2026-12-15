@@ -11,6 +11,7 @@
 // 遥控器数据
 static RC_ctrl_t rc_ctrl[2];     //[0]:当前数据TEMP,[1]:上一次的数据LAST.用于按键持续按下和切换的判断
 static uint8_t rc_init_flag = 0; // 遥控器初始化标志位
+static uint8_t rc_valid_received = 0; // 是否已收到至少一帧合法18字节DBUS报文(防上电未收帧误判在线)
 
 // 遥控器拥有的串口实例,因为遥控器是单例,所以这里只有一个,就不封装了
 static USARTInstance *rc_usart_instance;
@@ -87,12 +88,37 @@ static void sbus_to_rc(const uint8_t *sbus_buf)
     memcpy(&rc_ctrl[LAST], &rc_ctrl[TEMP], sizeof(RC_ctrl_t)); // 保存上一次的数据,用于按键持续按下和切换的判断
 }
 
+static uint8_t DbusFrameIsValid(const uint8_t *buf, uint16_t len)
+{
+    if (len != REMOTE_CONTROL_FRAME_SIZE)
+        return 0;
+
+    uint8_t sw_r = (buf[5] >> 4) & 0x03U;
+    uint8_t sw_l = (buf[5] >> 6) & 0x03U;
+    if (sw_r < 1U || sw_r > 3U || sw_l < 1U || sw_l > 3U)
+        return 0;
+
+    int16_t ch0 = (int16_t)(((buf[0] | (buf[1] << 8)) & 0x07FF) - RC_CH_VALUE_OFFSET);
+    int16_t ch1 = (int16_t)((((buf[1] >> 3) | (buf[2] << 5)) & 0x07FF) - RC_CH_VALUE_OFFSET);
+    int16_t ch2 = (int16_t)((((buf[2] >> 6) | (buf[3] << 2) | (buf[4] << 10)) & 0x07FF) - RC_CH_VALUE_OFFSET);
+    int16_t ch3 = (int16_t)((((buf[4] >> 1) | (buf[5] << 7)) & 0x07FF) - RC_CH_VALUE_OFFSET);
+    if (abs(ch0) > 680 || abs(ch1) > 680 || abs(ch2) > 680 || abs(ch3) > 680)
+        return 0;
+
+    return 1;
+}
+
 /**
  * @brief 对sbus_to_rc的简单封装,用于注册到bsp_usart的回调函数中
  *
  */
 static void RemoteControlRxCallback()
 {
+    /* 严格校验18字节完整帧与合法通道/开关值，丢弃上电或干扰产生的错位半帧 */
+    if (!DbusFrameIsValid(rc_usart_instance->recv_buff, rc_usart_instance->recv_len))
+        return;
+
+    rc_valid_received = 1;
     DaemonReload(rc_daemon_instance);         // 先喂狗
     sbus_to_rc(rc_usart_instance->recv_buff); // 进行协议解析
 }
@@ -103,6 +129,7 @@ static void RemoteControlRxCallback()
  */
 static void RCLostCallback(void *id)
 {
+    rc_valid_received = 0;
     memset(rc_ctrl, 0, sizeof(rc_ctrl)); // 清空遥控器数据
     USARTServiceInit(rc_usart_instance); // 尝试重新启动接收
     LOGWARNING("[rc] remote control lost");
@@ -130,7 +157,7 @@ RC_ctrl_t *RemoteControlInit(UART_HandleTypeDef *rc_usart_handle)
 
 uint8_t RemoteControlIsOnline()
 {
-    if (rc_init_flag)
+    if (rc_init_flag && rc_valid_received)
         return DaemonIsOnline(rc_daemon_instance);
     return 0;
 }
