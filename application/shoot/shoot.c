@@ -184,7 +184,7 @@ void ShootInit()
             .speed_feedback_source = MOTOR_FEED,
             .outer_loop_type = SPEED_LOOP,
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
-            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE, // 拨弹正向
+            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL, // 拨弹正向
         },
         .motor_type = M3508,
     };
@@ -208,8 +208,6 @@ void ShootTask()
     SubGetMessage(shoot_sub, &shoot_cmd_recv);
 
     float now_ms = DWT_GetTimeline_ms();
-    // 20ms 守护在线判定: 任一摩擦轮断帧时禁止闭环供弹, 防止旧电流值掩盖出弹导致扫射
-    uint8_t fric_online = (DaemonIsOnline(friction_l->daemon) && DaemonIsOnline(friction_r->daemon)) ? 1U : 0U;
 
     // 刷新左右轮核心观测量, 并计算双轮平均绝对电流及其相对空载基线的增量
     shoot_fric_l_curr = (float)friction_l->measure.real_current;
@@ -265,15 +263,14 @@ void ShootTask()
         DJIMotorSetRef(friction_l, fric_ramp_ref);
         DJIMotorSetRef(friction_r, fric_ramp_ref);
 
-        // 双轮在线且达到就绪转速才置 fric_ready
-        fric_ready = (fric_online &&
-                      (!shoot_fric_ready_check_en ||
-                       (fabsf(friction_l->measure.speed_aps) >= shoot_fric_ready_aps &&
-                        fabsf(friction_r->measure.speed_aps) >= shoot_fric_ready_aps))) ? 1U : 0U;
+        // 达到就绪转速(或旁路转速检查)即置 fric_ready
+        fric_ready = (!shoot_fric_ready_check_en ||
+                      (fabsf(friction_l->measure.speed_aps) >= shoot_fric_ready_aps &&
+                       fabsf(friction_r->measure.speed_aps) >= shoot_fric_ready_aps)) ? 1U : 0U;
 
         // 稳态判定: 斜坡到达目标并保持就绪超过 SHOOT_FRIC_STABLE_MS 才开放单发检测;
         // 单发进行中(single_state != SINGLE_IDLE)允许大弹丸出膛引起的短暂掉速, 不打断稳态标志
-        if (fric_online && fabsf(fric_ramp_ref - shoot_fric_target_aps) < 1.0f &&
+        if (fabsf(fric_ramp_ref - shoot_fric_target_aps) < 1.0f &&
             (fric_ready || single_state != SINGLE_IDLE))
         {
             if (!fric_ramp_reached)
@@ -316,8 +313,8 @@ void ShootTask()
     }
 
     /* -------------------- 2. 拨弹盘控制 -------------------- */
-    // 摩擦轮关闭、任一摩擦轮离线, 或(未在单发中且转速未就绪)时强制禁拨弹
-    uint8_t fric_active = (shoot_cmd_recv.friction_mode == FRICTION_ON && fric_online) ? 1U : 0U;
+    // 摩擦轮关闭, 或(未在单发中且转速未就绪)时强制禁拨弹
+    uint8_t fric_active = (shoot_cmd_recv.friction_mode == FRICTION_ON) ? 1U : 0U;
     if (!fric_active || (!fric_ready && single_state == SINGLE_IDLE))
     {
         DJIMotorOuterLoop(loader, SPEED_LOOP);
