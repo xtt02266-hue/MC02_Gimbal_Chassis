@@ -7,7 +7,7 @@
 #include "motor_def.h"
 #include "daemon.h"
 
-#define DM_MOTOR_CNT 4
+#define DM_MOTOR_CNT 8
 
 /* DM8009P 出厂默认 MIT 量程 (须与达妙上位机烧录到电机内的 PMAX/VMAX/TMAX 严格一致) */
 #define DM8009P_P_MAX  12.5f
@@ -16,11 +16,21 @@
 #define DM8009P_KP_MAX 500.0f
 #define DM8009P_KD_MAX 5.0f
 
+/* DM-S3519-1EC (DM3520-1EC驱动器) MIT 量程 (须与达妙上位机读取值严格一致) */
+#define DM3519_P_MAX  12.5f
+#define DM3519_V_MAX  200.0f
+#define DM3519_T_MAX  10.0f
+#define DM3519_KP_MAX 500.0f
+#define DM3519_KD_MAX 5.0f
+#define DM3519_REDUCTION_RATIO (3591.0f / 187.0f) /* 1:19.2032 */
+
 /* 达妙反馈状态码 (rxbuff[0] 高4位) */
 typedef enum
 {
     DM_STATE_DISABLED        = 0x0,
     DM_STATE_ENABLED         = 0x1,
+    DM_STATE_SENSOR_ERR      = 0x5,
+    DM_STATE_PARAM_ERR       = 0x6,
     DM_STATE_OVER_VOLTAGE    = 0x8,
     DM_STATE_UNDER_VOLTAGE   = 0x9,
     DM_STATE_OVER_CURRENT    = 0xA,
@@ -85,6 +95,8 @@ typedef struct
     DM_Ctrl_Mode_e ctrl_mode; // 默认控制模式
     float max_torque;         // 动态力矩限幅初值 (N·m, >0)
     float kd_damp;            // 纯力控串级附加的微小硬件阻尼 Kd (默认 0.0f)
+    uint8_t tx_div;           // 1000Hz发送分频 (0或1=1000Hz, 2=500Hz, 便于多电机错峰降总线负载)
+    uint8_t tx_phase;         // 错峰发送相位 [0, tx_div-1]
 } DMMotor_Init_Config_s;
 
 typedef struct
@@ -115,6 +127,8 @@ typedef struct
     Motor_Working_Type_e stop_flag;
     uint8_t online_flag;
     uint8_t clear_err_req;
+    uint8_t tx_div;
+    uint8_t tx_phase;
     uint16_t enable_retry_cnt;
     uint16_t disable_retry_cnt;
 

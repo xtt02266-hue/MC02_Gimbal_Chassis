@@ -118,6 +118,12 @@ static void DMMotorDecode(CANInstance *motor_can)
     float vel = decode_scalar(v_raw, -motor->range.v_max, motor->range.v_max, 12);
     float trq = decode_scalar(t_raw, -motor->range.t_max, motor->range.t_max, 12);
 
+    /* 12-bit 线性映射无整数中点(2047/4095 存在半格量化零偏, 如 VMAX=200 时为 -0.04884 rad/s),
+       滤除 <= 1 LSB 的静止零点偏置, 防止速度环积分器 Ki 静态漂移导致轮子缓转 */
+    float vel_lsb = (2.0f * motor->range.v_max) / 4095.0f;
+    if (fabsf(vel) <= vel_lsb)
+        vel = 0.0f;
+
     /* 反馈与输出统一按 motor_reverse_flag 对齐到关节正向坐标系，避免位置环出现正负号陷阱 */
     if (motor->motor_settings.motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
     {
@@ -216,6 +222,8 @@ DMMotorInstance *DMMotorInit(DMMotor_Init_Config_s *config)
     /* 上电默认停机无力，不在初始化关中断期间发 0xFC/0xFE；使能交由运行期 DMMotorControl 自动完成 */
     motor->stop_flag = MOTOR_STOP;
     motor->online_flag = 0;
+    motor->tx_div = (config->tx_div > 1U) ? config->tx_div : 1U;
+    motor->tx_phase = (uint8_t)(config->tx_phase % motor->tx_div);
 
     dm_motor_instance[idx++] = motor;
     return motor;
@@ -334,6 +342,12 @@ uint8_t DMMotorIsOnline(DMMotorInstance *motor)
     return motor->online_flag;
 }
 
+/* 兼容 DM8009P(0:失能,1:使能) 与 DM3520-1EC 6620固件(4:失能,5:使能), 0x8~0xE 为硬件故障码 */
+static inline uint8_t DMMotorStateIsEnabled(uint8_t state)
+{
+    return (state < DM_STATE_OVER_VOLTAGE && (state & 0x01U) != 0U) ? 1U : 0U;
+}
+
 uint8_t DMMotorHasFault(DMMotorInstance *motor)
 {
     if (motor == NULL)
@@ -344,10 +358,16 @@ uint8_t DMMotorHasFault(DMMotorInstance *motor)
 /* 1000Hz 统一控制与下发入口，在 MotorControlTask() 中调用 */
 void DMMotorControl(void)
 {
+    static uint32_t dm_ctrl_tick = 0;
+    uint32_t tick = dm_ctrl_tick++;
+
     for (uint8_t i = 0; i < idx; ++i)
     {
         DMMotorInstance *motor = dm_motor_instance[i];
         if (motor == NULL)
+            continue;
+
+        if (motor->tx_div > 1U && (tick % motor->tx_div) != motor->tx_phase)
             continue;
 
         Motor_Control_Setting_s *setting = &motor->motor_settings;
@@ -389,7 +409,7 @@ void DMMotorControl(void)
             DMMotorResetAllPID(motor);
             motor->cmd_torque = 0.0f;
             motor->enable_retry_cnt = 0;
-            if (online_flag && seen && state == DM_STATE_ENABLED)
+            if (online_flag && seen && DMMotorStateIsEnabled(state))
             {
                 if (motor->disable_retry_cnt == 0)
                     DMMotorSendSpecialCmd(DM_CMD_RESET_MODE, motor);
@@ -408,7 +428,7 @@ void DMMotorControl(void)
 
         motor->disable_retry_cnt = 0;
 
-        /* 电机硬件故障码(欠压/过流/过温/过载等)：强制零力矩保护，不盲目清错重使能 */
+        /* 电机硬件故障码(8~E:超压/欠压/过流/过温/通讯丢失/过载)：强制零力矩保护，不盲目清错重使能 */
         if (online_flag && seen && state >= DM_STATE_OVER_VOLTAGE)
         {
             DMMotorResetAllPID(motor);
@@ -418,7 +438,7 @@ void DMMotorControl(void)
         }
 
         /* 电机未在线或未使能(上电初态/掉线/裁判系统底盘断电恢复)：严禁沿用旧反馈算力矩，每 10ms 补发 0xFC，其余发全零探活 */
-        if (!online_flag || !seen || state != DM_STATE_ENABLED)
+        if (!online_flag || !seen || !DMMotorStateIsEnabled(state))
         {
             DMMotorResetAllPID(motor);
             motor->cmd_torque = 0.0f;

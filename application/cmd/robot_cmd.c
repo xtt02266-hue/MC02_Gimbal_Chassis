@@ -50,6 +50,8 @@ volatile uint16_t rc_burst_hold_ms = 0; // 左拨杆打[上]单发控制: 0=纯�
 static uint8_t last_switch_left = RC_SW_UP;
 #if !CLIMB_DEBUG_BRANCH
 static float switch_left_up_start_ms = 0.0f;
+#elif !CLIMB_DEBUG_ENABLE_GIMBAL
+volatile float rc_openloop_wz_gain = 6.0f; // 无云台左摇杆直控底盘 wz 增益 (满幅 660*6=3960, 限幅 ±6000)
 #endif
 
 /**
@@ -150,6 +152,7 @@ static void RemoteControlSet()
     else // 右侧开关[下]或无效值: 全局无力
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.wz = 0.0f;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
@@ -169,9 +172,22 @@ static void RemoteControlSet()
         }
     }
 
-    // 底盘速度: 右摇杆竖直 -> 前进为正, 水平取反 -> 左移为正
-    chassis_cmd_send.vx = 10.0f * (float)rc_data[TEMP].rc.rocker_r1;
-    chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_;
+    // 底盘速度: 右摇杆竖直 -> 前进为正, 水平取反 -> 左移为正 (加 ±15 回中死区防静止零漂)
+    int16_t rc_r1 = rc_data[TEMP].rc.rocker_r1;
+    int16_t rc_r_ = rc_data[TEMP].rc.rocker_r_;
+    int16_t rc_vx = (rc_r1 > -15 && rc_r1 < 15) ? 0 : rc_r1;
+    int16_t rc_vy = (rc_r_ > -15 && rc_r_ < 15) ? 0 : rc_r_;
+    chassis_cmd_send.vx = 10.0f * (float)rc_vx;
+    chassis_cmd_send.vy = -10.0f * (float)rc_vy;
+#if !CLIMB_DEBUG_ENABLE_GIMBAL
+    // 无云台调试: 左摇杆水平直接开环控制底盘 wz (向左推 rocker_l_<0 -> 逆时针 wz>0, 加 ±15 死区)
+    int16_t rc_l = rc_data[TEMP].rc.rocker_l_;
+    int16_t rc_wz = (rc_l > -15 && rc_l < 15) ? 0 : rc_l;
+    chassis_cmd_send.wz = -rc_openloop_wz_gain * (float)rc_wz;
+    LIMIT_MIN_MAX(chassis_cmd_send.wz, -6000.0f, 6000.0f);
+#else
+    chassis_cmd_send.wz = 0.0f;
+#endif
 
     // 本分支暂禁发射机构
     shoot_cmd_send.friction_mode = FRICTION_OFF;
@@ -196,6 +212,7 @@ static void RemoteControlSet()
     else // 右侧开关[下]或无效值: 全局无力
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.wz = 0.0f;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
@@ -215,6 +232,7 @@ static void RemoteControlSet()
     // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反)
     chassis_cmd_send.vx = 10.0f * (float)rc_data[TEMP].rc.rocker_r1;  // 竖直方向 -> 前进为正
     chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_; // 水平方向 -> 左移为正
+    chassis_cmd_send.wz = 0.0f;
 
     // 发射参数(由左侧开关控制, 仅在非全局无力档生效):
     // 左[下]: 摩擦轮、拨弹轮均不转; 左[中]: 只转摩擦轮; 左[中]->[上]: 拨一次打一发(rc_burst_hold_ms>0时长按转连发)
@@ -367,6 +385,7 @@ static void EmergencyHandler()
         robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.wz = 0.0f;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
@@ -408,6 +427,7 @@ void RobotCMDTask()
         robot_state = ROBOT_STOP;
         gimbal_cmd_send.gimbal_mode = GIMBAL_ZERO_FORCE;
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        chassis_cmd_send.wz = 0.0f;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;

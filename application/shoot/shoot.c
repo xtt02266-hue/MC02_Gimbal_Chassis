@@ -7,7 +7,7 @@
 #include "general_def.h"
 #include <math.h>
 
-/* 发射机构实例: 两个摩擦轮 + 一个拨弹盘(均为 M3508, 挂在 hcan1 ID 5/6/8; ID 7 的2006不注册保持0输出) */
+/* 发射机构实例: 两个摩擦轮 + 一个拨弹盘(均为 M3508, 挂在 hcan2 ID 1/2/3, 避开同总线 GM6020 反馈 ID 0x205/0x206) */
 static DJIMotorInstance *friction_l, *friction_r, *loader;
 // static servo_instance *lid; 需要增加弹舱盖
 
@@ -42,10 +42,10 @@ static float LoaderAngleTargetRef(float delta_deg)
 
 void ShootInit()
 {
-    // 摩擦轮 (M3508 单速度环, 反馈单位为转子 deg/s, hcan1 与老车一致)
+    // 摩擦轮 (M3508 单速度环, 反馈单位为转子 deg/s, 迁移至 hcan2 并使用 ID 1~3 避免与 GM6020 冲突)
     Motor_Init_Config_s friction_config = {
         .can_init_config = {
-            .can_handle = &hcan1,
+            .can_handle = &hcan2,
         },
         .controller_param_init_config = {
             .speed_PID = {
@@ -66,21 +66,21 @@ void ShootInit()
         },
         .motor_type = M3508,
     };
-    // 左摩擦轮: CAN1 ID 7 (0x1FF 槽2), 与老车 FRIC_L_SPEED < 0 一致
-    friction_config.can_init_config.tx_id = 7;
+    // 左摩擦轮: CAN2 ID 3 (0x200 槽2, rx_id=0x203), 与老车 FRIC_L_SPEED < 0 一致
+    friction_config.can_init_config.tx_id = 3;
     friction_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE;
     friction_l = DJIMotorInit(&friction_config);
 
-    // 右摩擦轮: CAN1 ID 6 (0x1FF 槽1), 与老车 FRIC_R_SPEED > 0 一致
-    friction_config.can_init_config.tx_id = 6;
+    // 右摩擦轮: CAN2 ID 2 (0x200 槽1, rx_id=0x202), 与老车 FRIC_R_SPEED > 0 一致
+    friction_config.can_init_config.tx_id = 2;
     friction_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL;
     friction_r = DJIMotorInit(&friction_config);
 
-    // 拨弹盘电机: CAN1 ID 5 (0x1FF 槽0), M3508; ID 8 不注册(自动发 0)
+    // 拨弹盘电机: CAN2 ID 1 (0x200 槽0, rx_id=0x201), M3508
     Motor_Init_Config_s loader_config = {
         .can_init_config = {
-            .can_handle = &hcan1,
-            .tx_id = 5,
+            .can_handle = &hcan2,
+            .tx_id = 1,
         },
         .controller_param_init_config = {
             .angle_PID = {

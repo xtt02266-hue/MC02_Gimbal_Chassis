@@ -108,6 +108,7 @@ typedef enum
     HT04,
     DM4310,
     DM8009P,
+    DM3519,
 } Motor_Type_e;
 
 /**

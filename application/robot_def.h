@@ -23,7 +23,18 @@
 
 /* 登阶调试分支配置开关 */
 #define CLIMB_DEBUG_BRANCH        1 // 1: 启用登阶遥控器调试映射(暂禁发射); 0: 恢复常态映射
-#define CLIMB_DEBUG_ENABLE_GIMBAL 1 // 1: 保留云台任务; 0: 裸底盘台架测试(屏蔽云台,底盘NO_FOLLOW)
+#define CLIMB_DEBUG_ENABLE_GIMBAL 0 // 1: 保留云台任务; 0: 裸底盘台架测试(屏蔽云台,底盘NO_FOLLOW)
+
+/* 底盘四轮电机配置 (DM-S3519-1EC MIT 纯力控模式, 独占 hcan1, 500Hz 错峰发送) */
+#define CHASSIS_WHEEL_CAN         hcan1
+#define CHASSIS_WHEEL_LB_TX_ID    0x23 // 左后轮 ESC_ID
+#define CHASSIS_WHEEL_LB_RX_ID    0x33 // 左后轮 Master_ID
+#define CHASSIS_WHEEL_RB_TX_ID    0x20 // 右后轮 ESC_ID
+#define CHASSIS_WHEEL_RB_RX_ID    0x30 // 右后轮 Master_ID
+#define CHASSIS_WHEEL_RF_TX_ID    0x22 // 右前轮 ESC_ID
+#define CHASSIS_WHEEL_RF_RX_ID    0x32 // 右前轮 Master_ID
+#define CHASSIS_WHEEL_LF_TX_ID    0x21 // 左前轮 ESC_ID
+#define CHASSIS_WHEEL_LF_RX_ID    0x31 // 左前轮 Master_ID
 
 /* 登阶双关节电机配置 (DM8009P on hcan3) */
 #define CLIMB_LEG_CAN             hcan3
