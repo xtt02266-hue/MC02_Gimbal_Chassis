@@ -22,7 +22,7 @@
 #include "usbd_cdc_if.h"
 
 /* USER CODE BEGIN INCLUDE */
-#include <string.h>
+
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -286,22 +286,15 @@ uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len)
 {
   uint8_t result = USBD_OK;
   /* USER CODE BEGIN 12 */
-  if (Buf == NULL || Len == 0U || Len > APP_TX_DATA_SIZE)
-  {
-    return USBD_FAIL;
-  }
   if (hUsbDeviceHS.dev_state != USBD_STATE_CONFIGURED || hUsbDeviceHS.pClassData == NULL)
   {
     return USBD_FAIL;
   }
   USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceHS.pClassData;
-  if (hcdc->TxState != 0U)
-  {
+  if (hcdc->TxState != 0){
     return USBD_BUSY;
   }
-  // 拷贝到独立的USB发送缓冲区, 防止调用方在异步发送完成前覆写源缓冲导致报文撕裂
-  memcpy(UserTxBufferHS, Buf, Len);
-  USBD_CDC_SetTxBuffer(&hUsbDeviceHS, UserTxBufferHS, Len);
+  USBD_CDC_SetTxBuffer(&hUsbDeviceHS, Buf, Len);
   result = USBD_CDC_TransmitPacket(&hUsbDeviceHS);
   /* USER CODE END 12 */
   return result;
@@ -339,16 +332,6 @@ uint8_t *CDCInitRxbufferNcallback(USBCallback tx_cbk, USBCallback rx_cbk)
   usb_tx_cbk = tx_cbk;
   usb_rx_cbk = rx_cbk;
   return UserRxBufferHS;
-}
-
-uint8_t CDC_IsTxReady_HS(void)
-{
-  if (hUsbDeviceHS.dev_state != USBD_STATE_CONFIGURED || hUsbDeviceHS.pClassData == NULL)
-  {
-    return 0U;
-  }
-  USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)hUsbDeviceHS.pClassData;
-  return (hcdc->TxState == 0U) ? 1U : 0U;
 }
 /* USER CODE END PRIVATE_FUNCTIONS_IMPLEMENTATION */
 
