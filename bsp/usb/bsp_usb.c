@@ -25,11 +25,6 @@ uint8_t *USBInit(USB_Init_Config_s usb_conf)
     return bsp_usb_rx_buffer;
 }
 
-uint8_t USBIsTxReady(void)
-{
-    return CDC_IsTxReady_HS();
-}
-
 void USBTransmit(uint8_t *buffer, uint16_t len)
 {
     CDC_Transmit_HS(buffer, len); // 发送
