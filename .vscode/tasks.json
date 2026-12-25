@@ -1,0 +1,57 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "CMake Build (MC02)",
+            "type": "shell",
+            "command": "if (!(Test-Path build/build.ninja)) { cmake -B build -G Ninja; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; cmake --build build",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "clear": true
+            }
+        },
+        {
+            "label": "CMake Rebuild Clean (MC02)",
+            "type": "shell",
+            "command": "if (!(Test-Path build/build.ninja)) { cmake -B build -G Ninja; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; cmake --build build --clean-first",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "clear": true
+            }
+        },
+        {
+            "label": "CMake Reconfigure (MC02)",
+            "type": "shell",
+            "command": "cmake -B build -G Ninja",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared",
+                "clear": true
+            }
+        }
+    ]
+}

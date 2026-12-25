@@ -45,19 +45,32 @@ static Shoot_Ctrl_Cmd_s shoot_cmd_send;      // 传递给发射的控制信息
 static Shoot_Upload_Data_s shoot_fetch_data; // 从发射获取的反馈信息
 
 static Robot_Status_e robot_state; // 机器人整体工作状态
-static uint8_t vision_aim_en = 0;  // 调试开关: 置1启用遥控器模式下的视觉自瞄接管 (键鼠模式下按右键自动开启)
+static uint8_t vision_aim_en __attribute__((unused)) = 0; // 纯编码器云台模式下暂不接管视觉自瞄
 volatile uint16_t rc_burst_hold_ms = 0; // 左拨杆打[上]单发控制: 0=纯单发(拨一次打一发); >0(如350)=长按超时转连发
 static uint8_t last_switch_left = RC_SW_UP;
 #if !CLIMB_DEBUG_BRANCH
 static float switch_left_up_start_ms = 0.0f;
-#elif !CLIMB_DEBUG_ENABLE_GIMBAL
+#endif
+#if !CLIMB_DEBUG_ENABLE_GIMBAL
 volatile float rc_openloop_wz_gain = 6.0f; // 无云台左摇杆直控底盘 wz 增益 (满幅 660*6=3960, 限幅 ±6000)
 #endif
+
+/* 云台遥控器灵敏度与纯编码器防甩/限位参数 (供 EmberProbe 在线热调) */
+volatile float rc_gimbal_yaw_gain             = -0.0015f; // 左摇杆水平 -> Yaw 增量系数(deg/周期, 若方向反直接改符号)
+volatile float rc_gimbal_pitch_gain           = 0.0012f;  // 左摇杆竖直 -> Pitch 增量系数(deg/周期, 若方向反直接改符号)
+volatile float gimbal_yaw_max_track_err_deg   = 35.0f;    // Yaw 目标与实测最大跟随偏差钳幅(deg, 防顶死机械限位积分失控)
+volatile float gimbal_pitch_max_track_err_deg = 15.0f;    // Pitch 目标与实测最大跟随偏差钳幅(deg, 防顶死机械限位持续大扭矩)
+volatile uint8_t gimbal_pitch_limit_en        = 0;        // 1: 启用 Pitch 绝对编码器角度软限位(读出实车上下限后置1)
+volatile float gimbal_pitch_min_deg           = -25.0f;   // Pitch 编码器下限角 (deg, 待实机标定)
+volatile float gimbal_pitch_max_deg           = 25.0f;    // Pitch 编码器上限角 (deg, 待实机标定)
+
+static uint8_t yaw_online_synced   = 0; // Yaw 首次上线边沿同步标志(防 24V 晚于主控上电时猛甩回 0°)
+static uint8_t pitch_online_synced = 0; // Pitch 首次上线边沿同步标志
 
 /**
  * @brief 将视觉目标角(Yaw -180~180, Pitch 度)应用到云台目标值(支持Yaw多圈最短路径过零)
  */
-static void ApplyVisionGimbalTarget(void)
+static void __attribute__((unused)) ApplyVisionGimbalTarget(void)
 {
     float yaw_err = vision_recv_data->yaw - gimbal_fetch_data.gimbal_imu_data.Yaw;
     while (yaw_err > 180.0f)
@@ -132,7 +145,7 @@ static void RemoteControlSet()
     if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 登阶模式
     {
         chassis_cmd_send.chassis_mode = CHASSIS_CLIMB;
-        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_GYRO_MODE : GIMBAL_ZERO_FORCE;
+        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_FREE_MODE : GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
 
         if (switch_is_up(rc_data[TEMP].rc.switch_left))
@@ -144,9 +157,11 @@ static void RemoteControlSet()
     }
     else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关[中]: 平地行驶(腿保持收纳)
     {
-        chassis_cmd_send.chassis_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? CHASSIS_FOLLOW_GIMBAL_YAW : CHASSIS_NO_FOLLOW;
+        chassis_cmd_send.chassis_mode = (CLIMB_DEBUG_ENABLE_GIMBAL && CHASSIS_FOLLOW_GIMBAL_ENABLE)
+                                            ? CHASSIS_FOLLOW_GIMBAL_YAW
+                                            : CHASSIS_NO_FOLLOW;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
-        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_GYRO_MODE : GIMBAL_ZERO_FORCE;
+        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_FREE_MODE : GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
     }
     else // 右侧开关[下]或无效值: 全局无力
@@ -158,18 +173,15 @@ static void RemoteControlSet()
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
     }
 
-    // 云台控制 (若屏蔽云台调试则保持无力)
-    if (CLIMB_DEBUG_ENABLE_GIMBAL)
+    // 云台纯编码器控制: 左摇杆控制头朝向, ±15 死区保证松手原地锁死不漂移
+    if (CLIMB_DEBUG_ENABLE_GIMBAL && gimbal_cmd_send.gimbal_mode != GIMBAL_ZERO_FORCE)
     {
-        if (vision_aim_en && VisionIsOnline() && vision_recv_data->state == 2)
-        {
-            ApplyVisionGimbalTarget();
-        }
-        else
-        {
-            gimbal_cmd_send.yaw -= 0.002f * (float)rc_data[TEMP].rc.rocker_l_;
-            gimbal_cmd_send.pitch += 0.0015f * (float)rc_data[TEMP].rc.rocker_l1;
-        }
+        int16_t rc_lx = rc_data[TEMP].rc.rocker_l_;
+        int16_t rc_ly = rc_data[TEMP].rc.rocker_l1;
+        int16_t rc_yaw = (rc_lx > -15 && rc_lx < 15) ? 0 : rc_lx;
+        int16_t rc_pitch = (rc_ly > -15 && rc_ly < 15) ? 0 : rc_ly;
+        gimbal_cmd_send.yaw += rc_gimbal_yaw_gain * (float)rc_yaw;
+        gimbal_cmd_send.pitch += rc_gimbal_pitch_gain * (float)rc_pitch;
     }
 
     // 底盘速度: 右摇杆竖直 -> 前进为正, 水平取反 -> 左移为正 (加 ±15 回中死区防静止零漂)
@@ -177,8 +189,8 @@ static void RemoteControlSet()
     int16_t rc_r_ = rc_data[TEMP].rc.rocker_r_;
     int16_t rc_vx = (rc_r1 > -15 && rc_r1 < 15) ? 0 : rc_r1;
     int16_t rc_vy = (rc_r_ > -15 && rc_r_ < 15) ? 0 : rc_r_;
-    chassis_cmd_send.vx = 10.0f * (float)rc_vx;
-    chassis_cmd_send.vy = -10.0f * (float)rc_vy;
+    chassis_cmd_send.vx = 20.0f * (float)rc_vx;
+    chassis_cmd_send.vy = -20.0f * (float)rc_vy;
 #if !CLIMB_DEBUG_ENABLE_GIMBAL
     // 无云台调试: 左摇杆水平直接开环控制底盘 wz (向左推 rocker_l_<0 -> 逆时针 wz>0, 加 ±15 死区)
     int16_t rc_l = rc_data[TEMP].rc.rocker_l_;
@@ -194,19 +206,21 @@ static void RemoteControlSet()
     shoot_cmd_send.load_mode = LOAD_STOP;
     shoot_cmd_send.shoot_rate = 0.0f;
 #else
-    // 右侧开关: [下]全局无力, [中]底盘跟随有力, [上]小陀螺有力
-    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]: 小陀螺模式
+    // 右侧开关: [下]全局无力, [中]云台编码器锁头 + 允许发射(底盘按开关决定是否跟随), [上]云台编码器锁头 + 允许发射
+    if (switch_is_up(rc_data[TEMP].rc.switch_right)) // 右侧开关[上]
     {
         chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
-        gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_FREE_MODE : GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
-    else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关[中]: 底盘跟随云台
+    else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) // 右侧开关[中]
     {
-        chassis_cmd_send.chassis_mode = CHASSIS_FOLLOW_GIMBAL_YAW;
+        chassis_cmd_send.chassis_mode = (CLIMB_DEBUG_ENABLE_GIMBAL && CHASSIS_FOLLOW_GIMBAL_ENABLE)
+                                            ? CHASSIS_FOLLOW_GIMBAL_YAW
+                                            : CHASSIS_NO_FOLLOW;
         chassis_cmd_send.climb_cmd = CLIMB_CMD_STOW;
-        gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+        gimbal_cmd_send.gimbal_mode = CLIMB_DEBUG_ENABLE_GIMBAL ? GIMBAL_FREE_MODE : GIMBAL_ZERO_FORCE;
         shoot_cmd_send.shoot_mode = SHOOT_ON;
     }
     else // 右侧开关[下]或无效值: 全局无力
@@ -218,21 +232,33 @@ static void RemoteControlSet()
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
     }
 
-    // 视觉自瞄接管(调试置vision_aim_en=1且上位机锁定state==2时生效), 否则纯遥控器拨杆控制
-    if (vision_aim_en && VisionIsOnline() && vision_recv_data->state == 2)
+    // 云台纯编码器控制: 左摇杆控制头朝向, ±15 死区保证松手原地锁死不漂移
+    if (CLIMB_DEBUG_ENABLE_GIMBAL && gimbal_cmd_send.gimbal_mode != GIMBAL_ZERO_FORCE)
     {
-        ApplyVisionGimbalTarget();
-    }
-    else
-    { // 按照摇杆的输出大小进行角度增量,增益系数需调整
-        gimbal_cmd_send.yaw -= 0.002f * (float)rc_data[TEMP].rc.rocker_l_;
-        gimbal_cmd_send.pitch += 0.0015f * (float)rc_data[TEMP].rc.rocker_l1;
+        int16_t rc_lx = rc_data[TEMP].rc.rocker_l_;
+        int16_t rc_ly = rc_data[TEMP].rc.rocker_l1;
+        int16_t rc_yaw = (rc_lx > -15 && rc_lx < 15) ? 0 : rc_lx;
+        int16_t rc_pitch = (rc_ly > -15 && rc_ly < 15) ? 0 : rc_ly;
+        gimbal_cmd_send.yaw += rc_gimbal_yaw_gain * (float)rc_yaw;
+        gimbal_cmd_send.pitch += rc_gimbal_pitch_gain * (float)rc_pitch;
     }
 
-    // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反)
-    chassis_cmd_send.vx = 10.0f * (float)rc_data[TEMP].rc.rocker_r1;  // 竖直方向 -> 前进为正
-    chassis_cmd_send.vy = -10.0f * (float)rc_data[TEMP].rc.rocker_r_; // 水平方向 -> 左移为正
+    // 底盘参数: 标准右手系 vx 前进为正(右摇杆竖直), vy 左移为正(右摇杆水平取反), 加 ±15 回中死区
+    int16_t rc_r1 = rc_data[TEMP].rc.rocker_r1;
+    int16_t rc_r_ = rc_data[TEMP].rc.rocker_r_;
+    int16_t rc_vx = (rc_r1 > -15 && rc_r1 < 15) ? 0 : rc_r1;
+    int16_t rc_vy = (rc_r_ > -15 && rc_r_ < 15) ? 0 : rc_r_;
+    chassis_cmd_send.vx = 10.0f * (float)rc_vx;  // 竖直方向 -> 前进为正
+    chassis_cmd_send.vy = -10.0f * (float)rc_vy; // 水平方向 -> 左移为正
+#if !CLIMB_DEBUG_ENABLE_GIMBAL
+    // 无云台调试: 左摇杆水平直接开环控制底盘 wz (向左推 rocker_l_<0 -> 逆时针 wz>0, 加 ±15 死区)
+    int16_t rc_l = rc_data[TEMP].rc.rocker_l_;
+    int16_t rc_wz = (rc_l > -15 && rc_l < 15) ? 0 : rc_l;
+    chassis_cmd_send.wz = -rc_openloop_wz_gain * (float)rc_wz;
+    LIMIT_MIN_MAX(chassis_cmd_send.wz, -6000.0f, 6000.0f);
+#else
     chassis_cmd_send.wz = 0.0f;
+#endif
 
     // 发射参数(由左侧开关控制, 仅在非全局无力档生效):
     // 左[下]: 摩擦轮、拨弹轮均不转; 左[中]: 只转摩擦轮; 左[中]->[上]: 拨一次打一发(rc_burst_hold_ms>0时长按转连发)
@@ -416,7 +442,7 @@ void RobotCMDTask()
     SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
 
     // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
-#if CLIMB_DEBUG_BRANCH && !CLIMB_DEBUG_ENABLE_GIMBAL
+#if !CLIMB_DEBUG_ENABLE_GIMBAL || !CHASSIS_FOLLOW_GIMBAL_ENABLE
     chassis_cmd_send.offset_angle = 0.0f;
 #else
     CalcOffsetAngle();
@@ -441,18 +467,53 @@ void RobotCMDTask()
 
     EmergencyHandler(); // 处理模块离线和遥控器急停等紧急情况
 
-    // 无力模式下同步当前IMU姿态角,避免使能瞬间云台猛甩
+    /* 电机未上线或刚上线首帧时自动对齐当前编码器实测角, 防止 24V 动力电晚于主控上电时猛甩回 0° */
+    if (!gimbal_fetch_data.yaw_online)
+    {
+        yaw_online_synced = 0;
+        gimbal_cmd_send.yaw = gimbal_fetch_data.yaw_enc_total_deg;
+    }
+    else if (!yaw_online_synced)
+    {
+        gimbal_cmd_send.yaw = gimbal_fetch_data.yaw_enc_total_deg;
+        yaw_online_synced = 1;
+    }
+
+    if (!gimbal_fetch_data.pitch_online)
+    {
+        pitch_online_synced = 0;
+        gimbal_cmd_send.pitch = gimbal_fetch_data.pitch_enc_deg;
+    }
+    else if (!pitch_online_synced)
+    {
+        gimbal_cmd_send.pitch = gimbal_fetch_data.pitch_enc_deg;
+        pitch_online_synced = 1;
+    }
+
+    /* 无力模式下实时同步两轴当前编码器角, 使能瞬间零误差原地锁住; 工作模式下施加软限位与防顶死偏差钳幅 */
     if (gimbal_cmd_send.gimbal_mode == GIMBAL_ZERO_FORCE)
     {
-        gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
-        gimbal_cmd_send.pitch = gimbal_fetch_data.gimbal_imu_data.Roll;
+        gimbal_cmd_send.yaw = gimbal_fetch_data.yaw_enc_total_deg;
+        gimbal_cmd_send.pitch = gimbal_fetch_data.pitch_enc_deg;
     }
-    else if (gimbal_fetch_data.pitch_motor_ecd != 0)
+    else
     {
-        // 根据Pitch编码器[PITCH_MIN_ECD, PITCH_MAX_ECD]限制目标角,防止摇杆越积越远
-        float pitch_max = gimbal_fetch_data.gimbal_imu_data.Roll + ((float)gimbal_fetch_data.pitch_motor_ecd - PITCH_MIN_ECD) * ECD_ANGLE_COEF_DJI;
-        float pitch_min = gimbal_fetch_data.gimbal_imu_data.Roll - (PITCH_MAX_ECD - (float)gimbal_fetch_data.pitch_motor_ecd) * ECD_ANGLE_COEF_DJI;
-        LIMIT_MIN_MAX(gimbal_cmd_send.pitch, pitch_min, pitch_max);
+        if (gimbal_fetch_data.yaw_online && gimbal_yaw_max_track_err_deg > 0.0f)
+        {
+            LIMIT_MIN_MAX(gimbal_cmd_send.yaw,
+                          gimbal_fetch_data.yaw_enc_total_deg - gimbal_yaw_max_track_err_deg,
+                          gimbal_fetch_data.yaw_enc_total_deg + gimbal_yaw_max_track_err_deg);
+        }
+        if (gimbal_pitch_limit_en && gimbal_pitch_min_deg < gimbal_pitch_max_deg)
+        {
+            LIMIT_MIN_MAX(gimbal_cmd_send.pitch, gimbal_pitch_min_deg, gimbal_pitch_max_deg);
+        }
+        if (gimbal_fetch_data.pitch_online && gimbal_pitch_max_track_err_deg > 0.0f)
+        {
+            LIMIT_MIN_MAX(gimbal_cmd_send.pitch,
+                          gimbal_fetch_data.pitch_enc_deg - gimbal_pitch_max_track_err_deg,
+                          gimbal_fetch_data.pitch_enc_deg + gimbal_pitch_max_track_err_deg);
+        }
     }
 
     // 设置视觉发送数据,还需增加加速度和角速度数据

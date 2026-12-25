@@ -21,9 +21,20 @@
 // #define CHASSIS_BOARD //底盘板
 // #define GIMBAL_BOARD  //云台板
 
-/* 登阶调试分支配置开关 */
-#define CLIMB_DEBUG_BRANCH        1 // 1: 启用登阶遥控器调试映射(暂禁发射); 0: 恢复常态映射
-#define CLIMB_DEBUG_ENABLE_GIMBAL 0 // 1: 保留云台任务; 0: 裸底盘台架测试(屏蔽云台,底盘NO_FOLLOW)
+/* 调试与模块使能开关 */
+#define CHASSIS_APP_ENABLE           0 // 1: 启用底盘任务; 0: 暂时屏蔽底盘初始化与控制任务(单独调云台/发射)
+#define CLIMB_DEBUG_BRANCH           0 // 1: 启用登阶遥控器调试映射(暂禁发射); 0: 恢复常态映射
+#define CLIMB_DEBUG_ENABLE_GIMBAL    1 // 1: 启用云台任务; 0: 屏蔽云台任务
+#define CHASSIS_FOLLOW_GIMBAL_ENABLE 0 // 1: 底盘跟随云台; 0: 底盘不追云台(纯编码器锁云台时必须置0防互追自转)
+
+/* 云台双轴电机配置 (Yaw: GM6020 编码器闭环; Pitch: DM4310 MIT内部位置闭环) */
+#define GIMBAL_YAW_CAN               hcan2
+#define GIMBAL_YAW_GM6020_ID         2     // GM6020 电调拨码 ID=2 (控制帧 0x1FE, 反馈帧 0x206)
+#define GIMBAL_PITCH_CAN             hcan2 // 若 DM4310 挂在其他 CAN 口可改为 hcan1 / hcan3
+#define GIMBAL_PITCH_DM_TX_ID        0x01  // DM4310 CAN_ID (占位初值, 实机核对上位机后修改)
+#define GIMBAL_PITCH_DM_RX_ID        0x11  // DM4310 Master_ID (占位初值, 实机核对上位机后修改)
+#define GIMBAL_PITCH_DM_TX_DIV       5     // 1000Hz / 5 = 200Hz MIT 发送频率 (改10即为100Hz)
+#define GIMBAL_PITCH_REVERSE         MOTOR_DIRECTION_NORMAL // 若 Pitch 转向相反可改 MOTOR_DIRECTION_REVERSE
 
 /* 底盘四轮电机配置 (DM-S3519-1EC MIT 纯力控模式, 独占 hcan1, 500Hz 错峰发送) */
 #define CHASSIS_WHEEL_CAN         hcan1
@@ -62,8 +73,8 @@
 #define REDUCTION_RATIO_LOADER 19.0f // 拨盘电机的减速比(M3508为19.0f, M2006为36.0f)
 #define NUM_PER_CIRCLE 8             // 拨盘一圈的装载量
 // 机器人底盘修改的参数,单位为mm(毫米)
-#define WHEEL_BASE 350              // 纵向轴距(前进后退方向)
-#define TRACK_WIDTH 300             // 横向轮距(左右平移方向)
+#define WHEEL_BASE 410              // 纵向轴距(前进后退方向)
+#define TRACK_WIDTH 410             // 横向轮距(左右平移方向)
 #define CENTER_GIMBAL_OFFSET_X 0    // 云台旋转中心距底盘几何中心的距离,前后方向,云台位于正中心时默认设为0
 #define CENTER_GIMBAL_OFFSET_Y 0    // 云台旋转中心距底盘几何中心的距离,左右方向,云台位于正中心时默认设为0
 #define RADIUS_WHEEL 60             // 轮子半径
@@ -250,7 +261,10 @@ typedef struct
 {
     attitude_t gimbal_imu_data;
     float yaw_motor_single_round_angle;
-    uint16_t pitch_motor_ecd;
+    float yaw_enc_total_deg; // Yaw GM6020 多圈连续编码器角度 (deg)
+    float pitch_enc_deg;     // Pitch DM4310 编码器角度 (deg)
+    uint8_t yaw_online;      // 1: Yaw 电机已收到反馈且在线
+    uint8_t pitch_online;    // 1: Pitch 电机已收到反馈且在线
 } Gimbal_Upload_Data_s;
 
 typedef struct

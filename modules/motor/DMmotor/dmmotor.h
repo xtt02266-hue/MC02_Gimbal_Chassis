@@ -9,6 +9,13 @@
 
 #define DM_MOTOR_CNT 8
 
+/* DM4310 (DM-J4310-2EC) 出厂默认 MIT 量程 (须与达妙上位机烧录到电机内的 PMAX/VMAX/TMAX 严格一致) */
+#define DM4310_P_MAX  12.5f
+#define DM4310_V_MAX  30.0f
+#define DM4310_T_MAX  10.0f
+#define DM4310_KP_MAX 500.0f
+#define DM4310_KD_MAX 5.0f
+
 /* DM8009P 出厂默认 MIT 量程 (须与达妙上位机烧录到电机内的 PMAX/VMAX/TMAX 严格一致) */
 #define DM8009P_P_MAX  12.5f
 #define DM8009P_V_MAX  45.0f
@@ -18,7 +25,7 @@
 
 /* DM-S3519-1EC (DM3520-1EC驱动器) MIT 量程 (须与达妙上位机读取值严格一致) */
 #define DM3519_P_MAX  12.5f
-#define DM3519_V_MAX  200.0f
+#define DM3519_V_MAX  50.0f
 #define DM3519_T_MAX  10.0f
 #define DM3519_KP_MAX 500.0f
 #define DM3519_KD_MAX 5.0f

@@ -31,13 +31,13 @@ void RobotInit()
 
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
     RobotCMDInit();
-#if !CLIMB_DEBUG_BRANCH || CLIMB_DEBUG_ENABLE_GIMBAL
+#if CLIMB_DEBUG_ENABLE_GIMBAL
     GimbalInit();
 #endif
     ShootInit();
 #endif
 
-#if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
+#if (defined(ONE_BOARD) || defined(CHASSIS_BOARD)) && CHASSIS_APP_ENABLE
     ChassisInit();
 #endif
 
@@ -51,13 +51,13 @@ void RobotTask()
 {
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
     RobotCMDTask();
-#if !CLIMB_DEBUG_BRANCH || CLIMB_DEBUG_ENABLE_GIMBAL
+#if CLIMB_DEBUG_ENABLE_GIMBAL
     GimbalTask();
 #endif
     ShootTask();
 #endif
 
-#if defined(ONE_BOARD) || defined(CHASSIS_BOARD)
+#if (defined(ONE_BOARD) || defined(CHASSIS_BOARD)) && CHASSIS_APP_ENABLE
     ChassisTask();
 #endif
 

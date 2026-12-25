@@ -268,6 +268,21 @@ void DJIMotorSetRef(DJIMotorInstance *motor, float ref)
     motor->motor_controller.pid_ref = ref;
 }
 
+static void DJIPIDReset(PIDInstance *pid)
+{
+    pid->Err = 0.0f;
+    pid->Last_Err = 0.0f;
+    pid->ITerm = 0.0f;
+    pid->Last_ITerm = 0.0f;
+    pid->Pout = 0.0f;
+    pid->Iout = 0.0f;
+    pid->Dout = 0.0f;
+    pid->Last_Dout = 0.0f;
+    pid->Output = 0.0f;
+    pid->Last_Output = 0.0f;
+    DWT_GetDeltaT(&pid->DWT_CNT);
+}
+
 // 为所有电机实例计算三环PID,发送控制报文
 void DJIMotorControl()
 {
@@ -287,6 +302,22 @@ void DJIMotorControl()
         motor_setting = &motor->motor_settings;
         motor_controller = &motor->motor_controller;
         measure = &motor->measure;
+        group = motor->sender_group;
+        num = motor->message_num;
+
+        // 若该电机处于停止状态,清空PID积分防止无力期间手掰电机导致积分饱和,并将发送缓存置零
+        if (motor->stop_flag == MOTOR_STOP)
+        {
+            DJIPIDReset(&motor_controller->angle_PID);
+            DJIPIDReset(&motor_controller->speed_PID);
+            DJIPIDReset(&motor_controller->current_PID);
+            motor_controller->angle_PID.Last_Measure = measure->total_angle;
+            motor_controller->speed_PID.Last_Measure = measure->speed_aps;
+            motor_controller->current_PID.Last_Measure = measure->real_current;
+            memset(sender_assignment[group].tx_buff + 2 * num, 0, sizeof(uint16_t));
+            continue;
+        }
+
         pid_ref = motor_controller->pid_ref; // 保存设定值,防止motor_controller->pid_ref在计算过程中被修改
         if (motor_setting->motor_reverse_flag == MOTOR_DIRECTION_REVERSE)
             pid_ref *= -1; // 设置反转

@@ -1,20 +1,144 @@
-# basic_framework for DM-MC02 
+# basic_framework for DM-MC02（当前云台实机联调说明）
+
+本仓库基于达妙 **DM-MC02（STM32H723VGT6）** 主控板，当前分支已配置为 **云台双轴纯编码器 / MIT 闭环测试版本**，供实机联调云台朝向控制与锁头稳定性使用。
+
+---
+
+## 一、当前代码功能与模块开关状态
+
+相关总开关均位于 `application/robot_def.h` 顶部：
+
+| 模块 / 功能 | 当前宏状态 | 当前行为说明 |
+| :--- | :--- | :--- |
+| **云台（Gimbal）** | `CLIMB_DEBUG_ENABLE_GIMBAL = 1` | **已启用**。Yaw 为 **GM6020**（自身编码器角度+速度串级闭环）；Pitch 为 **DM4310**（驱动器内部 MIT 位置闭环，`200Hz` 下发，`v_des = 0`，`t_ff = 0`）。 |
+| **底盘与登阶腿（Chassis）** | `CHASSIS_APP_ENABLE = 0` | **已暂时屏蔽**。底盘四轮与登阶电机不初始化、不发力，方便单独安全测试云台。恢复底盘时改回 `1` 即可。 |
+| **底盘跟随云台** | `CHASSIS_FOLLOW_GIMBAL_ENABLE = 0` | **已关闭**。纯编码器锁云台时严禁开启底盘跟随（详见下方注意事项）。 |
+| **发射机构（Shoot）** | `CLIMB_DEBUG_BRANCH = 0` | 已初始化（CAN2 M3508 ID 1/2/3），左拨杆置 `[下]` 时全程停机不转。 |
+| **视觉自瞄** | 默认关闭 | 当前为纯遥控器编码器控制，暂不接管视觉目标角。 |
+
+---
+
+## 二、上机通电前必查的 3 项配置（重要！）
+
+### 1. 核对 CAN 总线与电机 ID（`application/robot_def.h`）
+打开 `application/robot_def.h` 第 31~38 行，核对实车接线与电机 ID：
+
+```c
+#define GIMBAL_YAW_CAN               hcan2
+#define GIMBAL_YAW_GM6020_ID         2     // GM6020 电调拨码 ID=2 (控制帧 0x1FE, 反馈帧 0x206)
+#define GIMBAL_PITCH_CAN             hcan2 // 若 DM4310 接在 CAN1 或 CAN3，请改为 hcan1 / hcan3
+#define GIMBAL_PITCH_DM_TX_ID        0x01  // DM4310 CAN_ID (当前为占位初值，必须按实机修改！)
+#define GIMBAL_PITCH_DM_RX_ID        0x11  // DM4310 Master_ID (当前为占位初值，必须按实机修改！)
+#define GIMBAL_PITCH_DM_TX_DIV       5     // 1000Hz / 5 = 200Hz MIT 发送频率 (改 10 即为 100Hz)
+#define GIMBAL_PITCH_REVERSE         MOTOR_DIRECTION_NORMAL
+```
+
+- **Yaw（GM6020）**：确认电调拨码开关为 **`ID = 2`**（注意：GM6020 改拨码后必须**断电重启电调**才生效；同在 `CAN2` 上的摩擦轮/拨弹 M3508 为 ID 1/2/3，反馈 `0x201~0x203`，与 GM6020 的 `0x206` 不冲突）。
+- **Pitch（DM4310）**：代码里的 `0x01 / 0x11` 为占位默认值，**上机前必须先用达妙上位机（DM_Tools）查看该电机的实际 `CAN_ID` 与 `Master_ID`（以及所接 CAN 口），修改上述宏并重新编译烧录**。
+
+### 2. 核对达妙 DM4310 上位机内部参数
+连接达妙上位机检查 Pitch 电机内部烧录参数（若修改需点击写入/保存参数并重新上电）：
+- **控制模式**：必须为 **MIT 模式**。
+- **MIT 映射量程**（须与 `modules/motor/DMmotor/dmmotor.h` 中的 `DM4310_*` 宏严格一致，当前为出厂默认）：
+  - `P_MAX = 12.5` (rad)
+  - `V_MAX = 30.0` (rad/s)
+  - `T_MAX = 10.0` (N·m)
+  - `KP_MAX = 500.0`、`KD_MAX = 5.0`
+- **注意**：若电机内部烧录的 `P_MAX / V_MAX / TMAX` 与代码不一致，CAN 报文编解码比例会错位，导致角度和力矩异常！
+
+### 3. 遥控器初始档位检查
+- 接收机接入 `UART5`（DBUS 协议）。
+- **通电前**：将遥控器 **右拨杆打到 `[下]`（全局无力）**、**左拨杆打到 `[下]`（关闭摩擦轮与拨弹）**，确认左上侧拨轮处于回中位置。
+
+---
+
+## 三、遥控器操作说明
+
+| 遥控器部件 | 档位 / 方向 | 功能说明 |
+| :--- | :--- | :--- |
+| **右拨杆** | **`[下]`** | **全局无力档**（安全档 / 急停解锁档）：Yaw 零电流并清零 PID 积分，Pitch 下发失能并在切入瞬间单次清除故障码；可手掰云台，目标角实时跟随当前编码器位置。 |
+| **右拨杆** | **`[中]` / `[上]`** | **云台锁头工作档**：使能瞬间以**当前云台所在位置**作为初始目标角原地锁住（不会猛甩回 `0°`）；同时解锁左拨杆发射权限。 |
+| **左摇杆（水平）** | 左右推 | 控制 **Yaw（GM6020）** 左右转头，回中（`±15` 死区）后固定在当前朝向。 |
+| **左摇杆（竖直）** | 上下推 | 控制 **Pitch（DM4310）** 俯仰转头，回中（`±15` 死区）后固定在当前朝向。 |
+| **左拨杆** | `[下]` / `[中]` / `[上]` | 仅调云台时请保持在 **`[下]`**（全停）；`[中]` 开摩擦轮，`[中] -> [上]` 单发拨弹。 |
+| **左上拨轮** | 向下拨过半（`> 300`） | **软件急停**（锁存全局无力）；松开拨轮并将右拨杆打回 `[下]` 即可恢复。 |
+
+> **上电默认位置说明**：代码未写死固定归中角度，无论是先开遥控器无力档再切工作档，还是 `24V` 动力电晚于主控板通电，电机上线首帧都会自动把目标角对齐到**当前实测编码器角度**，使能瞬间原地锁住不乱甩。
+
+---
+
+## 四、首次实机调试流程与在线调参指南
+
+建议按以下顺序逐步验证：
+
+### 第 1 步：无力档通电核对反馈
+保持右拨杆在 `[下]`（无力档），上电后连接调试器（EmberProbe / Ozone）观察 `application/gimbal/gimbal.c` 中的全局变量，并用手轻轻转动云台两轴：
+- `gimbal_yaw_meas_deg`：Yaw 实测编码器连续角度（度），手转应平顺连续变化。
+- `gimbal_pitch_meas_deg`：Pitch 实测编码器角度（度），手转应平顺连续变化。
+- `gimbal_pitch_state`：DM4310 状态码（`0` 为失能正常，`1` 为使能正常，`>= 8` 为超压/欠压/过流/过温等驱动器故障）。
+
+### 第 2 步：切工作档测试原地锁头
+注意避开云台摆动范围，将右拨杆从 `[下]` 拨至 `[中]`：
+- **预期现象**：云台在当前姿态平稳锁住，无剧烈跳动或高频啸叫；用手轻推有明显恢复力，松手回原位。
+- **异常处理**：若出现剧烈抖动、异响或飞车，**立即将右拨杆拨回 `[下]` 断力**，检查电机 ID、量程参数及机械安装。
+
+### 第 3 步：摇杆方向与锁头刚度调整（支持在线热调）
+- **调整摇杆控制方向 / 灵敏度**（`application/cmd/robot_cmd.c`）：
+  - `rc_gimbal_yaw_gain`（默认 `-0.0015f`）：若左右推摇杆与期望转向相反，直接将该值**正负号取反**（改成 `0.0015f`）。
+  - `rc_gimbal_pitch_gain`（默认 `0.0012f`）：若上下推摇杆与期望俯仰相反，直接将该值**正负号取反**（改成 `-0.0012f`）；若 DM4310 本体方向需反转，也可修改 `robot_def.h` 中的 `GIMBAL_PITCH_REVERSE`。
+- **调整 Pitch（DM4310）锁头刚度与阻尼**（`application/gimbal/gimbal.c`）：
+  - `gimbal_pitch_mit_kp`（默认 `25.0f`，范围 `0 ~ 500`）：若云台偏重导致低头或锁头偏软，可逐步增大至 `35 ~ 60`。
+  - `gimbal_pitch_mit_kd`（默认 `1.0f`，范围 `0 ~ 5`）：抑制到位超调与微抖，阻尼过大引发高频异响时适当调小。
+- **调整 Yaw（GM6020）刚度**（`application/gimbal/gimbal.c` -> `GimbalInit`）：
+  - 位置环 `angle_PID.Kp` 默认 `15.0f`（最大转速 `MaxOut = 360 deg/s`），速度环 `speed_PID.Kp = 25.0f, Ki = 40.0f`（电流限幅 `12000`）。
+
+### 第 4 步：标定并开启 Pitch 编码器软限位
+由于标定前未知 DM4310 安装零点，代码默认 `gimbal_pitch_limit_en = 0`（仅依靠 `gimbal_pitch_max_track_err_deg = 15.0f` 限制目标超前偏差，防止推到机械硬限位后目标值无限累加）。实机确认反馈正常后，请及时标定软限位：
+1. 右拨杆置 `[下]` 无力档，手动将 Pitch 扶到最低机械极限和最高机械极限，分别读出 `gimbal_pitch_meas_deg` 的最小值和最大值。
+2. 各自向内留出 `2° ~ 3°` 安全余量，填入 `application/cmd/robot_cmd.c`：
+   ```c
+   volatile uint8_t gimbal_pitch_limit_en = 1;      // 置 1 启用软限位
+   volatile float gimbal_pitch_min_deg    = -20.0f; // 替换为实测下限角 (deg)
+   volatile float gimbal_pitch_max_deg    = 25.0f;  // 替换为实测上限角 (deg)
+   ```
+
+---
+
+## 五、注意事项与防踩坑清单
+
+1. **严禁修改 GM6020 的 `feedback_reverse_flag`**：在 `MOTOR_FEED` 自身编码器闭环模式下，GM6020 正向电流天然对应自身编码器读数增大（标准负反馈）。若把 `feedback_reverse_flag` 改为 `FEEDBACK_DIRECTION_REVERSE`，会立刻变成正反馈满电流飞车！需要改摇杆转向请只改 `rc_gimbal_yaw_gain` 的正负号。
+2. **严禁在初始化代码中自动调用 `DMMotorCaliEncoder()`（`0xFE` 写零位）**：否则每次单片机复位或重上电都会把当时的云台姿态覆盖写入电机零点，导致软限位全部失效。零点标定仅限人工在上位机执行一次。
+3. **纯编码器模式下严禁开启 `CHASSIS_FOLLOW_GIMBAL_ENABLE`**：当前 Yaw 是对电机编码器（云台相对底盘夹角）闭环锁死；若同时让底盘去追云台归中角，底盘一转就会带着云台一起转，导致整车死循环原地自转。后续切回陀螺仪世界角闭环（`OTHER_FEED`）后方可开启底盘跟随。
+4. **调试器要求**：STM32H723 建议使用 J-Link V9 及以上版本（或 CMSIS-DAP / ST-Link V2.1+），旧版 J-Link OB/V7 不支持 H7 内核。
+
+---
+
+## 六、工程编译方法
+
+需确保系统环境变量 `PATH` 中已安装 `arm-none-eabi-gcc`、`cmake`（>= 3.20）与 `ninja`：
+
+- **VS Code 一键编译**：用 VS Code 打开本工程目录，直接按 **`Ctrl + Shift + B`**（已配置 `.vscode/tasks.json`）。
+- **终端命令行编译**：
+  ```powershell
+  cmake -B build -G Ninja
+  cmake --build build
+  ```
+- **编译产物**：`build/Basic_Framework_MC02.elf`、`build/Basic_Framework_MC02.hex`、`build/Basic_Framework_MC02.bin`。
+
+---
+
+<details>
+<summary>点击展开原版框架与开发板说明</summary>
 
 为基于H723VGT6主控的达妙MC02开发板移植的湖大跃鹿战队电控通用嵌入式框架。
 
 主要改动有：修改BSP层，如设置FDCAN兼容CAN2.0标准的设置、适配M7内核的DSP库等。
 
-目前还没适配：Flash模块和USB模块，因此在Makefile里去掉了相关编译选项。
-
 原始仓库的Gitee链接：https://gitee.com/hnuyuelurm/basic_framework
 
 达妙MC-02开发板资料仓库链接：https://gitee.com/kit-miao/dm-mc02
 
-如果要使用JLink调试，建议采用JLink V9以上版本，因为V7或OB版本不支持H7系列MCU的调试。V8暂未测试。
-
-联系方式：QQ 2609008122
-
-以下是原来的框架说明：
+</details>
 
 ------
 

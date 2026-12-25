@@ -436,7 +436,7 @@ void ChassisClimbUpdate(const Chassis_Ctrl_Cmd_s *cmd,
      *    注意: 即使 climb_align_req_en == 0, 开启云台时进入登阶模式底盘也会自动往云台方向转正 */
     if (wz != NULL)
     {
-#if CLIMB_DEBUG_ENABLE_GIMBAL
+#if CLIMB_DEBUG_ENABLE_GIMBAL && CHASSIS_FOLLOW_GIMBAL_ENABLE
         if (fabsf(cmd->offset_angle) < 1.5f)
             *wz = 0.0f;
         else

@@ -36,7 +36,7 @@
 
 /* 底盘轮毂 MIT 纯力控在线调参变量 (供 EmberProbe 实时读写) */
 volatile float chassis_wheel_max_torque = 5.0f; // 单轮最大输出力矩限幅 (N·m, 额定 3.5 / 峰值 7.8)
-volatile float chassis_wheel_kd_damp    = 0.0f; // MIT 纯力控附加硬件阻尼 Kd (0 为严格纯力控)
+volatile float chassis_wheel_kd_damp    = 0.1f; // MIT 纯力控附加硬件阻尼 Kd (0 为严格纯力控)
 
 /* 底盘应用包含的模块和信息存储,底盘是单例模式,因此不需要为底盘建立单独的结构体 */
 #ifdef CHASSIS_BOARD // 如果是底盘板,使用板载IMU获取底盘转动角速度
@@ -77,12 +77,12 @@ void ChassisInit()
             },
             .controller_param_init_config = {
                 .speed_PID = {
-                    .Kp = 1.2f,
-                    .Ki = 2.2f,
+                    .Kp = 0.5f,
+                    .Ki = 0.8f,
                     .Kd = 0.0f,
-                    .IntegralLimit = 3.0f,
+                    .IntegralLimit = 1.0f,
                     .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                    .MaxOut = 5.0f,
+                    .MaxOut = 3.5f,
                 },
             },
             .controller_setting_init_config = {
@@ -180,16 +180,16 @@ void ChassisInit()
 #define LB_CENTER ((HALF_TRACK_WIDTH + CENTER_GIMBAL_OFFSET_X + HALF_WHEEL_BASE + CENTER_GIMBAL_OFFSET_Y) * DEGREE_2_RAD)
 #define RB_CENTER ((HALF_TRACK_WIDTH - CENTER_GIMBAL_OFFSET_X + HALF_WHEEL_BASE + CENTER_GIMBAL_OFFSET_Y) * DEGREE_2_RAD)
 /**
- * @brief 计算每个轮毂电机的输出,X型麦轮正运动学解算
+ * @brief 计算每个轮毂电机的输出,O型麦轮(俯视O型)正运动学解算
  *        标准右手系: chassis_vx 前进为正, chassis_vy 左移为正, wz 逆时针为正
  *        四轮 motor_reverse_flag 已处理左右对称, 正值统一代表该轮向前滚动
  */
 static void MecanumCalculate()
 {
-    vt_lf = chassis_vx - chassis_vy - chassis_cmd_recv.wz * LF_CENTER;
-    vt_lb = chassis_vx + chassis_vy - chassis_cmd_recv.wz * LB_CENTER;
-    vt_rf = chassis_vx + chassis_vy + chassis_cmd_recv.wz * RF_CENTER;
-    vt_rb = chassis_vx - chassis_vy + chassis_cmd_recv.wz * RB_CENTER;
+    vt_lf = chassis_vx + chassis_vy - chassis_cmd_recv.wz * LF_CENTER;
+    vt_lb = chassis_vx - chassis_vy - chassis_cmd_recv.wz * LB_CENTER;
+    vt_rf = chassis_vx - chassis_vy + chassis_cmd_recv.wz * RF_CENTER;
+    vt_rb = chassis_vx + chassis_vy + chassis_cmd_recv.wz * RB_CENTER;
 }
 
 /**
